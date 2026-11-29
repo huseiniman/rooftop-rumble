@@ -1,435 +1,293 @@
-// hud.js — health bars with ghost drain, timer, round pips, meters,
-// combo counters, fighter names and the big center banners
-// (ROUND n, FIGHT!, K.O.!).
+// Rooftop Rumble — HUD: health bars with ghost drain, timer, round pips,
+// meters, combo counters, banners, the in-game move list and the
+// training-mode panels.
 
-import { COMBO_WINDOW_FRAMES, FIGHTERS, MAX_HP, MAX_METER, stageDef, VIEW_W } from './config.js';
+import { COMBO_WINDOW, VIEW_H, VIEW_W, fighterDef, stageDef } from './config.js';
 import { movesFor } from './moves.js';
 
-const BAR_W = 480;
-const BAR_H = 26;
-const BAR_Y = 28;
-
-function drawHealthBar(ctx, x, y, w, hp, hpShown, flip, color, ghostColor) {
-  // Frame.
-  ctx.fillStyle = 'rgba(8, 6, 18, 0.85)';
-  ctx.fillRect(x - 3, y - 3, w + 6, BAR_H + 6);
-  // Empty track.
-  ctx.fillStyle = '#3a0d16';
-  ctx.fillRect(x, y, w, BAR_H);
-  // Ghost (recently lost health, drains toward the real value).
-  const shownFrac = Math.max(0, hpShown / MAX_HP);
-  const hpFrac = Math.max(0, hp / MAX_HP);
+function bar(ctx, x, y, w, h, frac, color, ghostFrac, ghostColor, flip) {
+  ctx.fillStyle = 'rgba(10,10,16,0.8)';
+  ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+  ctx.fillStyle = '#3a0d12';
+  ctx.fillRect(x, y, w, h);
+  const gw = Math.max(0, w * ghostFrac);
+  const fw = Math.max(0, w * frac);
   ctx.fillStyle = ghostColor;
-  if (flip) ctx.fillRect(x + w * (1 - shownFrac), y, w * shownFrac, BAR_H);
-  else ctx.fillRect(x, y, w * shownFrac, BAR_H);
-  // Real health.
+  if (flip) ctx.fillRect(x + w - gw, y, gw, h);
+  else ctx.fillRect(x, y, gw, h);
   ctx.fillStyle = color;
-  if (flip) ctx.fillRect(x + w * (1 - hpFrac), y, w * hpFrac, BAR_H);
-  else ctx.fillRect(x, y, w * hpFrac, BAR_H);
-  // Segment ticks.
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
-  for (let i = 1; i < 4; i++) {
-    ctx.fillRect(x + (w / 4) * i - 1, y, 2, BAR_H);
-  }
+  if (flip) ctx.fillRect(x + w - fw, y, fw, h);
+  else ctx.fillRect(x, y, fw, h);
+  ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x - 2, y - 2, w + 4, h + 4);
 }
 
-function drawMeter(ctx, x, y, w, meter, alignRight, color) {
-  ctx.fillStyle = 'rgba(8, 6, 18, 0.85)';
-  ctx.fillRect(x - 2, y - 2, w + 4, 16);
-  ctx.fillStyle = '#12203a';
-  ctx.fillRect(x, y, w, 12);
-  const frac = Math.max(0, meter / MAX_METER);
-  const ready = meter >= 50;
-  ctx.fillStyle = ready ? color : '#4a7fb5';
-  if (alignRight) ctx.fillRect(x + w * (1 - frac), y, w * frac, 12);
-  else ctx.fillRect(x, y, w * frac, 12);
-  if (ready) {
-    ctx.save();
-    ctx.shadowColor = color;
-    ctx.shadowBlur = 10;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x - 2, y - 2, w + 4, 16);
-    ctx.restore();
-  }
-}
-
-function drawPips(ctx, cx, y, won, color) {
+function pips(ctx, x, y, won) {
   for (let i = 0; i < 2; i++) {
+    ctx.fillStyle = i < won ? '#ffd94f' : 'rgba(255,255,255,0.25)';
     ctx.beginPath();
-    ctx.arc(cx + (i - 0.5) * 26, y, 8, 0, Math.PI * 2);
-    if (i < won) {
-      ctx.fillStyle = color;
-      ctx.fill();
-    } else {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-    }
+    ctx.arc(x + i * 22, y, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
   }
-}
-
-/** "3 HITS!" plus a draining timer bar, under one side's health bar. */
-function drawCombo(ctx, x, y, alignRight, combo) {
-  if (combo.count < 2) return;
-  ctx.save();
-  ctx.textAlign = alignRight ? 'right' : 'left';
-  ctx.shadowColor = '#ffd166';
-  ctx.shadowBlur = 12;
-  ctx.fillStyle = '#ffd166';
-  ctx.font = '900 26px system-ui, sans-serif';
-  ctx.fillText(`${combo.count} HITS!`, x, y);
-  ctx.restore();
-  // Timer bar: the combo dies when this runs out.
-  const w = 120;
-  const frac = Math.max(0, combo.timer / COMBO_WINDOW_FRAMES);
-  const bx = alignRight ? x - w : x;
-  ctx.fillStyle = 'rgba(8, 6, 18, 0.85)';
-  ctx.fillRect(bx - 1, y + 6, w + 2, 8);
-  ctx.fillStyle = '#ffd166';
-  if (alignRight) ctx.fillRect(bx + w * (1 - frac), y + 7, w * frac, 6);
-  else ctx.fillRect(bx, y + 7, w * frac, 6);
 }
 
 export function drawHUD(ctx, game) {
   const { p1, p2 } = game;
-  const midX = VIEW_W / 2;
-
+  const d1 = fighterDef(p1.id);
+  const d2 = fighterDef(p2.id);
   // Health bars.
-  drawHealthBar(ctx, 40, BAR_Y, BAR_W, p1.hp, p1.hpShown, false, '#ff3b4e', '#ffb3ba');
-  drawHealthBar(ctx, VIEW_W - 40 - BAR_W, BAR_Y, BAR_W, p2.hp, p2.hpShown, true, '#ff3b4e', '#ffb3ba');
-
-  // Names + round pips under the bars.
-  ctx.font = '800 20px system-ui, sans-serif';
-  ctx.textAlign = 'left';
+  bar(ctx, 40, 36, 520, 22, p1.hp / 100, '#ff3b30', p1.hpShown / 100, '#ffb3ad', false);
+  bar(ctx, 720, 36, 520, 22, p2.hp / 100, '#ff3b30', p2.hpShown / 100, '#ffb3ad', true);
+  // Names + round pips.
   ctx.fillStyle = '#ffffff';
-  ctx.fillText(p1.name, 44, BAR_Y + BAR_H + 26);
-  ctx.textAlign = 'right';
-  ctx.fillText(p2.name, VIEW_W - 44, BAR_Y + BAR_H + 26);
-  drawPips(ctx, 300, BAR_Y + BAR_H + 20, p1.roundsWon, '#ffd166');
-  drawPips(ctx, VIEW_W - 300, BAR_Y + BAR_H + 20, p2.roundsWon, '#ffd166');
-
-  // Combo counters under the names.
-  drawCombo(ctx, 44, BAR_Y + BAR_H + 58, false, game.combo.p1);
-  drawCombo(ctx, VIEW_W - 44, BAR_Y + BAR_H + 58, true, game.combo.p2);
-
-  // Timer in the middle.
-  const seconds = Math.max(0, Math.ceil(game.timerFrames / 60));
-  ctx.save();
-  ctx.fillStyle = 'rgba(8, 6, 18, 0.85)';
-  ctx.beginPath();
-  ctx.arc(midX, BAR_Y + BAR_H / 2, 30, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = seconds <= 10 ? '#ff3b4e' : '#ffd166';
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.fillStyle = seconds <= 10 ? '#ff6b7a' : '#ffffff';
-  ctx.font = '900 30px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(String(seconds), midX, BAR_Y + BAR_H / 2 + 1);
-  ctx.restore();
-
-  // Meters at the bottom corners. Labels sit below the bars so the bar
-  // frame never covers the text.
+  ctx.font = 'bold 20px sans-serif';
   ctx.textAlign = 'left';
-  ctx.font = '800 13px system-ui, sans-serif';
-  ctx.fillStyle = '#9be7ff';
+  ctx.fillText(`${d1.name}  (${d1.fullName})`, 40, 26);
+  ctx.textAlign = 'right';
+  ctx.fillText(`(${d2.fullName})  ${d2.name}`, 1240, 26);
+  pips(ctx, 40, 74, p1.roundsWon);
+  pips(ctx, 1196, 74, p2.roundsWon);
+  // Timer.
+  const secs = Math.max(0, Math.ceil(game.timerFrames / 60));
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 44px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(String(secs), 640, 66);
+  // Mode + round + stage tag.
+  const mode = game.mode === 'cpu' ? 'VS CPU' : '2 PLAYERS';
+  const tag = game.state === 'training'
+    ? `TRAINING • ${stageDef(game.stageId).name}`
+    : `${mode} • ROUND ${game.round} • ${stageDef(game.stageId).name}`;
+  ctx.font = 'bold 15px sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.fillText(tag, 640, 92);
+  // Meters: bar at 668-684, label below it so the frame never covers it.
+// (An earlier version drew the label at the bar's top edge and the frame
+// painted over it — caught on a screenshot, fixed by moving it down.)
+  bar(ctx, 40, 668, 520, 16, p1.meter / 100, '#4fd2ff', p1.meter / 100, '#4fd2ff', false);
+  bar(ctx, 720, 668, 520, 16, p2.meter / 100, '#4fd2ff', p2.meter / 100, '#4fd2ff', true);
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.textAlign = 'left';
   ctx.fillText('METER', 40, 702);
   ctx.textAlign = 'right';
-  ctx.fillText('METER', VIEW_W - 40, 702);
-  drawMeter(ctx, 40, 668, 300, p1.meter, false, '#37c8ff');
-  drawMeter(ctx, VIEW_W - 340, 668, 300, p2.meter, true, '#37c8ff');
-  if (p1.meter >= 50) {
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#8ef1ff';
-    ctx.fillText('SPECIAL READY — J', 350, 680);
-  }
-  if (p2.meter >= 50) {
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#8ef1ff';
-    ctx.fillText('SPECIAL READY — R-SHIFT', VIEW_W - 350, 680);
-  }
-
-  // Mode tag, small, top center under the timer — mode, round, stage.
-  ctx.textAlign = 'center';
-  ctx.font = '700 12px system-ui, sans-serif';
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
-  ctx.fillText(`${game.mode === 'cpu' ? 'VS CPU' : '2 PLAYERS'}  •  ROUND ${game.round}  •  ${stageDef(game.stageId).name}`, midX, BAR_Y + BAR_H + 44);
-
-  // Center banner (ROUND n / FIGHT! / K.O.! / winner).
-  const banner = game.banner;
-  if (banner) {
-    const t = banner.t;
-    const scaleIn = t < 12 ? 0.6 + (t / 12) * 0.4 : 1;
-    const alpha = banner.hold && t > banner.hold ? Math.max(0, 1 - (t - banner.hold) / 20) : 1;
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-    ctx.translate(VIEW_W / 2, 300);
-    ctx.scale(scaleIn, scaleIn);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.shadowColor = banner.glow || '#ff2e88';
-    ctx.shadowBlur = 30;
-    ctx.font = '900 84px system-ui, sans-serif';
-    ctx.fillStyle = banner.color || '#ffffff';
-    ctx.fillText(banner.title, 0, 0);
-    if (banner.sub) {
-      ctx.shadowBlur = 12;
-      ctx.font = '700 26px system-ui, sans-serif';
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(banner.sub, 0, 62);
+  ctx.fillText('METER', 1240, 702);
+  // Combo counters under each health bar.
+  for (const [who, x, align] of [[game.combo.p1, 40, 'left'], [game.combo.p2, 1240, 'right']]) {
+    if (who.count >= 2) {
+      ctx.textAlign = align;
+      ctx.font = 'bold 26px sans-serif';
+      ctx.fillStyle = '#ffd94f';
+      ctx.shadowColor = '#ff7a2f';
+      ctx.shadowBlur = 10;
+      ctx.fillText(`${who.count} HITS!`, x, 118);
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = 'rgba(255,217,79,0.35)';
+      const bw = 160 * Math.max(0, who.timer / COMBO_WINDOW);
+      if (align === 'left') ctx.fillRect(x, 124, bw, 5);
+      else ctx.fillRect(x - bw, 124, bw, 5);
     }
-    ctx.restore();
+  }
+  // Banner.
+  if (game.banner) {
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 72px sans-serif';
+    ctx.shadowColor = 'rgba(0,0,0,0.8)';
+    ctx.shadowBlur = 16;
+    ctx.fillStyle = game.banner.color ?? '#ffffff';
+    ctx.fillText(game.banner.title, 640, 330);
+    ctx.shadowBlur = 0;
+    if (game.banner.sub) {
+      ctx.font = 'bold 22px sans-serif';
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.fillText(game.banner.sub, 640, 372);
+    }
+  }
+  // Pause veil.
+  if (game.paused && !game.showMoves) {
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 48px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('PAUSED', 640, 340);
+    ctx.font = '20px sans-serif';
+    ctx.fillText('P resume  •  H move list  •  Esc menu', 640, 380);
   }
 }
 
-/** The in-game move list: controls for both players + the gamepad, and
- * the full move table for player 1's fighter (damage / startup frames).
- * Drawn as a full-screen overlay — over the title screen, or over a
- * paused fight. */
-export function drawMoveList(ctx, game) {
-  const f1 = FIGHTERS[game.p1.id];
-  const f2 = FIGHTERS[game.p2.id];
-  const moves = movesFor(game.p1.id);
-  ctx.save();
-  ctx.fillStyle = 'rgba(8, 6, 18, 0.72)';
-  ctx.fillRect(0, 0, VIEW_W, 720);
-  // Panel.
-  ctx.fillStyle = 'rgba(14, 10, 30, 0.96)';
-  ctx.strokeStyle = '#37c8ff';
+// The move list: three columns — P1 controls, P1 move table with damage
+// and startup frames, P2 controls + gamepad — plus parry/combo tips.
+// Labels are kept short so columns never collide.
+export function drawMoveList(ctx) {
+  ctx.fillStyle = 'rgba(8,8,16,0.92)';
+  ctx.fillRect(140, 60, 1000, 600);
+  ctx.strokeStyle = '#ff7a2f';
   ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.roundRect(90, 36, 1100, 648, 18);
-  ctx.fill();
-  ctx.stroke();
-
+  ctx.strokeRect(140, 60, 1000, 600);
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffd166';
-  ctx.font = '900 44px system-ui, sans-serif';
-  ctx.fillText('MOVE LIST', VIEW_W / 2, 98);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-  ctx.font = '600 18px system-ui, sans-serif';
-  ctx.fillText(`${f1.name}  vs  ${f2.name}   •   press 3 / H / Esc to close`, VIEW_W / 2, 130);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 40px sans-serif';
+  ctx.fillText('MOVE LIST', 640, 116);
+  ctx.font = '18px sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.fillText('Frame data at 60 steps per second  •  hold back to block', 640, 146);
 
-  const colY = 168;
-  const rowH = 30;
-  const label = (x, y, text, color = '#ffffff') => {
-    ctx.textAlign = 'left';
-    ctx.fillStyle = color;
-    ctx.font = '600 17px system-ui, sans-serif';
-    ctx.fillText(text, x, y);
-  };
-  const head = (x, y, text, color) => {
-    ctx.textAlign = 'left';
-    ctx.fillStyle = color;
-    ctx.font = '900 20px system-ui, sans-serif';
-    ctx.fillText(text, x, y);
-  };
+  const col1 = 180;
+  const col2 = 520;
+  const col3 = 880;
+  ctx.textAlign = 'left';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillStyle = '#ff7a2f';
+  ctx.fillText('PLAYER 1', col1, 190);
+  ctx.fillStyle = '#4fd2ff';
+  ctx.fillText('MOVES — P1', col2, 190);
+  ctx.fillStyle = '#ffd94f';
+  ctx.fillText('PLAYER 2 + GAMEPAD', col3, 190);
 
-  // Column A: player 1 keyboard.
-  head(130, colY, `PLAYER 1 — ${f1.name}`, '#ff7b24');
+  ctx.font = '17px sans-serif';
+  ctx.fillStyle = '#ffffff';
   const p1rows = [
-    ['A / D', 'Move (hold away: block)'],
-    ['W', 'Jump'],
-    ['S', 'Crouch'],
-    ['F', 'Jab (light)'],
-    ['G', 'Heavy'],
-    ['H', 'Sweep — knockdown'],
-    ['J', 'Special — 50 meter'],
-    ['P', 'Pause'],
+    ['Move', 'A / D'], ['Jump', 'W'], ['Crouch', 'S'],
+    ['Jab', 'F'], ['Heavy', 'G'], ['Sweep', 'H'], ['Special', 'J'],
   ];
-  p1rows.forEach(([key, text], i) => {
-    const y = colY + 34 + i * rowH;
-    label(130, y, key, '#ffd166');
-    label(190, y, text);
+  p1rows.forEach(([label, key], i) => {
+    ctx.fillText(label, col1, 224 + i * 34);
+    ctx.textAlign = 'right';
+    ctx.fillText(key, col1 + 190, 224 + i * 34);
+    ctx.textAlign = 'left';
   });
 
-  // Column B: the move table for player 1's fighter.
-  head(480, colY, `MOVES — ${f1.name}`, '#ffd166');
+  const moves = movesFor('ember');
   const order = ['light', 'light2', 'finisher', 'heavy', 'kick', 'special'];
   const notes = {
-    light: 'Jab — chain 1',
-    light2: 'Cross — chain 2',
-    finisher: 'Finisher — chain 3',
-    heavy: 'Heavy',
-    kick: 'Sweep — knockdown',
-    special: 'Special — 50 meter',
+    light: 'chain 1', light2: 'chain 2', finisher: 'chain 3',
+    heavy: '', kick: 'knockdown', special: '50 meter',
   };
-  ctx.textAlign = 'left';
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-  ctx.font = '800 14px system-ui, sans-serif';
-  ctx.fillText('MOVE', 480, colY + 34);
-  ctx.fillText('DMG', 700, colY + 34);
-  ctx.fillText('START', 760, colY + 34);
+  ctx.font = 'bold 15px sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.fillText('MOVE', col2, 224);
+  ctx.fillText('DMG', col2 + 170, 224);
+  ctx.fillText('START', col2 + 240, 224);
+  ctx.font = '17px sans-serif';
+  ctx.fillStyle = '#ffffff';
   order.forEach((key, i) => {
     const m = moves[key];
-    const y = colY + 62 + i * rowH;
-    label(480, y, notes[key]);
-    label(700, y, String(m.damage), '#ffd166');
-    label(760, y, `${m.startup}f`);
+    const y = 258 + i * 34;
+    ctx.fillText(`${m.label} — ${notes[key]}`, col2, y);
+    ctx.fillText(String(m.damage), col2 + 170, y);
+    ctx.fillText(`${m.startup}f`, col2 + 240, y);
   });
-  ctx.textAlign = 'left';
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
-  ctx.font = '600 15px system-ui, sans-serif';
-  ctx.fillText('Light x3 chains Jab → Cross → Finisher', 480, colY + 62 + order.length * rowH + 8);
-  ctx.fillText('(knockdown). Frame data shown for ' + f1.name + ' —', 480, colY + 62 + order.length * rowH + 30);
-  ctx.fillText('timing differs slightly per fighter.', 480, colY + 62 + order.length * rowH + 52);
 
-  // Column C: player 2 keyboard + gamepad.
-  head(880, colY, `PLAYER 2 — ${f2.name}`, '#37c8ff');
   const p2rows = [
-    ['← / →', 'Move (hold away: block)'],
-    ['↑', 'Jump'],
-    ['↓', 'Crouch'],
-    [',', 'Jab (light)'],
-    ['.', 'Heavy'],
-    ['/', 'Sweep — knockdown'],
-    ['R-Shift', 'Special — 50 meter'],
+    ['Move', '← / →'], ['Jump', '↑'], ['Crouch', '↓'],
+    ['Jab', ','], ['Heavy', '.'], ['Sweep', '/'], ['Special', 'R-Shift'],
+    ['Pad move', 'Stick / D-pad'], ['Pad attack', 'X / □ / ○'],
+    ['Pad special', '△'], ['Pad block', 'L1 / R1'],
   ];
-  p2rows.forEach(([key, text], i) => {
-    const y = colY + 34 + i * rowH;
-    label(880, y, key, '#8ef1ff');
-    label(950, y, text);
-  });
-  const gpY = colY + 34 + p2rows.length * rowH + 26;
-  head(880, gpY, 'GAMEPAD', '#7dff9b');
-  // Six rows, tight spacing: the panel ends at y 684 and the tips sit at
-  // 620, so the list must end by ~600. The Back button is covered by the
-  // tips line below instead of a row of its own.
-  const gpRows = [
-    ['Stick/D-pad', 'Move'],
-    ['X / A', 'Jab'],
-    ['B / O', 'Heavy'],
-    ['X / □', 'Sweep'],
-    ['Y / △', 'Special'],
-    ['LB / RB', 'Block'],
-  ];
-  gpRows.forEach(([key, text], i) => {
-    const y = gpY + 28 + i * 24;
-    label(880, y, key, '#7dff9b');
-    label(1000, y, text);
+  p2rows.forEach(([label, key], i) => {
+    ctx.fillText(label, col3, 224 + i * 34);
+    ctx.textAlign = 'right';
+    ctx.fillText(key, col3 + 230, 224 + i * 34);
+    ctx.textAlign = 'left';
   });
 
-  // Tips along the bottom.
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffd166';
-  ctx.font = '700 18px system-ui, sans-serif';
-  ctx.fillText('Hold AWAY from your foe to block  •  Block just before impact to PARRY — no damage, attacker staggers, +15 meter', VIEW_W / 2, 620);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
-  ctx.font = '600 16px system-ui, sans-serif';
-  ctx.fillText('Special costs 50 meter  •  P pause  •  M mute  •  R rematch  •  T changes the stage  •  4 opens Training mode', VIEW_W / 2, 650);
-  ctx.restore();
+  ctx.font = '17px sans-serif';
+  ctx.fillStyle = '#ffd94f';
+  ctx.fillText('Parry: block within 12 frames of a hit — no damage, attacker staggers, +15 meter.', 640, 620);
+  ctx.fillStyle = 'rgba(255,255,255,0.8)';
+  ctx.fillText('Combo: Jab → Cross → Finisher.  T changes stage.  4 opens Training mode.', 640, 650);
 }
 
-/** Training-mode overlay: health + meters, the live combo, a "last move"
- * panel (move name, damage, startup frames), the dummy's current mode,
- * and the training controls along the bottom. The fight has no timer and
- * no rounds here — the dummy cannot be KO'd, so the panel says so. */
+// Training mode panels: last-move readout, dummy mode, controls.
 export function drawTrainingHUD(ctx, game) {
-  const { p1, p2 } = game;
-  const training = game.training || { dummyMode: 'still', lastMove: null };
-
-  // Health bars + names (same bars as a real fight).
-  drawHealthBar(ctx, 40, BAR_Y, BAR_W, p1.hp, p1.hpShown, false, '#ff3b4e', '#ffb3ba');
-  drawHealthBar(ctx, VIEW_W - 40 - BAR_W, BAR_Y, BAR_W, p2.hp, p2.hpShown, true, '#ff3b4e', '#ffb3ba');
-  ctx.font = '800 20px system-ui, sans-serif';
-  ctx.textAlign = 'left';
+  const { p1, p2, training } = game;
+  // Health + meter (same bars as the fight HUD, no timer/rounds).
+  bar(ctx, 40, 36, 520, 22, p1.hp / 100, '#ff3b30', p1.hpShown / 100, '#ffb3ad', false);
+  bar(ctx, 720, 36, 520, 22, p2.hp / 100, '#ff3b30', p2.hpShown / 100, '#ffb3ad', true);
   ctx.fillStyle = '#ffffff';
-  ctx.fillText(p1.name, 44, BAR_Y + BAR_H + 26);
-  ctx.textAlign = 'right';
-  ctx.fillText(`${p2.name}  (DUMMY)`, VIEW_W - 44, BAR_Y + BAR_H + 26);
-  drawCombo(ctx, 44, BAR_Y + BAR_H + 58, false, game.combo.p1);
-
-  // Meters at the bottom corners.
+  ctx.font = 'bold 20px sans-serif';
   ctx.textAlign = 'left';
-  ctx.font = '800 13px system-ui, sans-serif';
-  ctx.fillStyle = '#9be7ff';
+  ctx.fillText(`${fighterDef(p1.id).name}`, 40, 26);
+  ctx.textAlign = 'right';
+  ctx.fillText(`${fighterDef(p2.id).name} (DUMMY)`, 1240, 26);
+  bar(ctx, 40, 668, 520, 16, p1.meter / 100, '#4fd2ff', p1.meter / 100, '#4fd2ff', false);
+  bar(ctx, 720, 668, 520, 16, p2.meter / 100, '#4fd2ff', p2.meter / 100, '#4fd2ff', true);
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.textAlign = 'left';
   ctx.fillText('METER', 40, 702);
   ctx.textAlign = 'right';
-  ctx.fillText('METER', VIEW_W - 40, 702);
-  drawMeter(ctx, 40, 668, 300, p1.meter, false, '#37c8ff');
-  drawMeter(ctx, VIEW_W - 340, 668, 300, p2.meter, true, '#37c8ff');
-
-  // Mode tag, top center under the timer spot.
+  ctx.fillText('METER', 1240, 702);
+  ctx.font = 'bold 15px sans-serif';
   ctx.textAlign = 'center';
-  ctx.font = '700 12px system-ui, sans-serif';
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
-  ctx.fillText(`TRAINING  •  ${stageDef(game.stageId).name}`, VIEW_W / 2, BAR_Y + BAR_H + 44);
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.fillText(`TRAINING • ${stageDef(game.stageId).name}`, 640, 92);
 
-  // Big TRAINING label, center top. The subtitle is split into two short
-  // lines so neither reaches the stage's neon sign in the top-left
-  // corner, and both stay above the side panels (which start at y 220).
-  ctx.textAlign = 'center';
-  ctx.save();
-  ctx.shadowColor = '#37c8ff';
-  ctx.shadowBlur = 18;
-  ctx.fillStyle = '#d9f6ff';
-  ctx.font = '900 40px system-ui, sans-serif';
-  ctx.fillText('TRAINING MODE', VIEW_W / 2, 150);
-  ctx.restore();
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
-  ctx.font = '600 17px system-ui, sans-serif';
-  ctx.fillText('No timer, no rounds — the dummy cannot be KO’d.', VIEW_W / 2, 182);
-  ctx.fillText('Practice combos, parries and specials.', VIEW_W / 2, 208);
-
-  // Last-move panel (left): what you just landed, with frame data.
-  const panel = (x, w, title, color) => {
-    ctx.fillStyle = 'rgba(14, 10, 30, 0.88)';
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(x, 220, w, 150, 14);
-    ctx.fill();
-    ctx.stroke();
-    ctx.textAlign = 'left';
-    ctx.fillStyle = color;
-    ctx.font = '900 19px system-ui, sans-serif';
-    ctx.fillText(title, x + 20, 252);
-  };
-  panel(40, 430, 'LAST MOVE', '#ffd166');
-  const lm = training.lastMove;
-  ctx.textAlign = 'left';
+  // Title + two short subtitle lines, clear of the neon sign.
   ctx.fillStyle = '#ffffff';
-  ctx.font = '700 24px system-ui, sans-serif';
-  if (lm) {
-    ctx.fillText(lm.label, 60, 292);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-    ctx.font = '600 18px system-ui, sans-serif';
-    ctx.fillText(`Damage ${lm.damage}  •  Startup ${lm.startup}f`, 60, 324);
-    ctx.fillText(lm.result === 'blocked' ? 'Blocked — chip only' : lm.result === 'parried' ? 'Parried!' : 'Clean hit', 60, 350);
+  ctx.font = 'bold 40px sans-serif';
+  ctx.fillText('TRAINING MODE', 640, 150);
+  ctx.font = '18px sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.8)';
+  ctx.fillText('No timer, no rounds — the dummy never attacks.', 640, 182);
+  ctx.fillText('Practice combos, parries and spacing freely.', 640, 208);
+
+  // LAST MOVE panel.
+  ctx.fillStyle = 'rgba(8,8,16,0.85)';
+  ctx.fillRect(330, 250, 300, 150);
+  ctx.strokeStyle = '#ff7a2f';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(330, 250, 300, 150);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ff7a2f';
+  ctx.font = 'bold 18px sans-serif';
+  ctx.fillText('LAST MOVE', 350, 280);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '20px sans-serif';
+  const last = training.lastMove;
+  if (last) {
+    ctx.fillText(`${last.label}`, 350, 314);
+    ctx.font = '17px sans-serif';
+    ctx.fillText(`${last.damage} dmg  •  ${last.startup}f startup`, 350, 342);
+    ctx.fillText(`Result: ${last.result}`, 350, 370);
   } else {
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
-    ctx.font = '600 18px system-ui, sans-serif';
-    ctx.fillText('Land a hit to see its', 60, 292);
-    ctx.fillText('damage and startup frames.', 60, 318);
+    ctx.fillText('Land a hit to see', 350, 314);
+    ctx.fillText('its frame data here.', 350, 342);
   }
 
-  // Dummy panel (right): what the dummy is doing right now.
-  panel(810, 430, 'DUMMY', '#7dff9b');
-  const modeText = {
-    still: 'STILL — stands and takes it',
-    block: 'BLOCK — holds its guard',
-    jump: 'JUMP — hops in place',
-  }[training.dummyMode] || 'STILL';
-  ctx.textAlign = 'left';
+  // DUMMY panel.
+  ctx.fillStyle = 'rgba(8,8,16,0.85)';
+  ctx.fillRect(650, 250, 300, 150);
+  ctx.strokeStyle = '#4fd2ff';
+  ctx.strokeRect(650, 250, 300, 150);
+  ctx.fillStyle = '#4fd2ff';
+  ctx.font = 'bold 18px sans-serif';
+  ctx.fillText('DUMMY', 670, 280);
   ctx.fillStyle = '#ffffff';
-  ctx.font = '700 24px system-ui, sans-serif';
-  ctx.fillText(training.dummyMode.toUpperCase(), 830, 292);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-  ctx.font = '600 18px system-ui, sans-serif';
-  ctx.fillText(modeText.split(' — ')[1] || '', 830, 324);
-  ctx.fillText('Press B to change the dummy.', 830, 350);
+  ctx.font = '20px sans-serif';
+  const modeText = { still: 'STILL — stands idle', block: 'BLOCK — holds guard', jump: 'JUMP — hops in place' }[training.dummyMode];
+  ctx.fillText(modeText, 670, 314);
+  ctx.font = '17px sans-serif';
+  ctx.fillText('Press B to cycle the mode.', 670, 342);
+  ctx.fillText('The dummy heals at 0 HP.', 670, 370);
 
-  // Controls along the bottom.
+  // Combo counter.
+  if (game.combo.p1.count >= 2) {
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 26px sans-serif';
+    ctx.fillStyle = '#ffd94f';
+    ctx.fillText(`${game.combo.p1.count} HITS!`, 640, 450);
+  }
+
+  // Footer controls.
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffd166';
-  ctx.font = '700 18px system-ui, sans-serif';
-  ctx.fillText('B — change dummy   •   R — reset positions   •   Esc — back to menu', VIEW_W / 2, 620);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
-  ctx.font = '600 16px system-ui, sans-serif';
-  ctx.fillText('Chain light attacks for combos  •  Hold away to block  •  Block just before impact to parry', VIEW_W / 2, 650);
+  ctx.font = '18px sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.fillText('B cycle dummy  •  R reset positions  •  Esc back to title', 640, 690);
 }
-

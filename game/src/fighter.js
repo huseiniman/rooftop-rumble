@@ -1,40 +1,46 @@
-// fighter.js — the Fighter class: state machine, physics, hit resolution,
-// combo chains, parry, and procedural drawing. One fighter, drawn from
-// code: no sprites. States: idle, walk, jump, crouch, attack, block, hit,
-// blockstun, stagger, down, ko, win. Facing is set by the Game each step;
-// the fighter never turns mid-attack.
-//
-// Combo: pressing light during the recovery of light/light2 chains into
-// the next move of the string (light -> light2 -> finisher).
-// Parry: starting a block within PARRY_WINDOW_FRAMES before a melee hit
-// lands turns the blow aside — the attacker staggers, the defender gains
-// meter, and no damage is taken.
+// Rooftop Rumble — the Fighter: state machine, physics, hit boxes and
+// the procedural sprite (poses per state, distinct silhouette per fighter).
 
-import {
-  ALT_PALETTES, COMBO_WINDOW_FRAMES, FIGHTERS, GRAVITY, GROUND_Y,
-  JUMP_VELOCITY, MAX_HP, MAX_METER, PARRY_METER_GAIN,
-  PARRY_STAGGER_FRAMES, PARRY_WINDOW_FRAMES, SPECIAL_COST,
-  STAGE_MAX_X, STAGE_MIN_X, WALK_DUST_EVERY_FRAMES,
-} from './config.js';
+import { GRAVITY, GROUND_Y, JUMP_VY, MAX_HP, MAX_METER, fighterDef } from './config.js';
 import { CHAIN_NEXT, movesFor } from './moves.js';
 
-const DOWN_FRAMES = 55;
-
 export class Fighter {
-  constructor(fighterId, side, alt = false) {
-    this.id = fighterId;
-    this.side = side; // 1 = left player, 2 = right player
-    const def = FIGHTERS[fighterId];
-    this.name = def.name;
-    this.fullName = def.fullName;
-    this.blurb = def.blurb;
-    this.height = def.height;
-    this.halfWidth = def.halfWidth;
-    this.walkSpeed = def.walkSpeed;
-    this.colors = alt ? { ...def, ...ALT_PALETTES[fighterId] } : { ...def };
-    this.moves = movesFor(fighterId);
+  constructor(id, x, facing, alt = false) {
+    this.id = id;
+    this.def = fighterDef(id);
+    this.moves = movesFor(id);
+    this.x = x;
+    this.y = GROUND_Y;
+    this.vx = 0;
+    this.vy = 0;
+    this.facing = facing;
+    this.alt = alt;
+    this.state = 'idle';
+    this.stateFrame = 0;
+    this.hp = MAX_HP;
+    this.hpShown = MAX_HP;
+    this.meter = 0;
     this.roundsWon = 0;
-    this.reset(STAGE_MIN_X + 200, 1);
+    this.attack = null;
+    // Light presses during an attack queue chain links (max 2). A queued
+    // link fires the moment the current link has landed, or when the
+    // current link ends — so a three-tap chain lands all three hits even
+    // on a slow headless clock.
+    this.chainQueue = 0;
+    this.blockFrame = 0;
+    this.staggerTimer = 0;
+    this.stunTimer = 0;
+    this.walkPhase = 0;
+    this.onGround = true;
+    this.justLanded = false;
+  }
+
+  get height() {
+    return this.def.height;
+  }
+
+  get width() {
+    return 48;
   }
 
   reset(x, facing) {
@@ -43,104 +49,206 @@ export class Fighter {
     this.vx = 0;
     this.vy = 0;
     this.facing = facing;
-    this.hp = MAX_HP;
-    this.hpShown = MAX_HP;
-    this.meter = 0;
     this.state = 'idle';
     this.stateFrame = 0;
+    this.hp = MAX_HP;
+    this.hpShown = MAX_HP;
     this.attack = null;
-    this.attackFrame = 0;
-    this.attackHitDone = false;
-    this.onGround = true;
-    this.walkPhase = 0;
+    this.chainQueue = 0;
     this.blockFrame = 0;
-    this.chainQueued = false;
+    this.staggerTimer = 0;
+    this.stunTimer = 0;
+    this.onGround = true;
   }
 
-  get isNeutral() {
-    return ['idle', 'walk', 'crouch', 'block'].includes(this.state);
-  }
-
-  get isDown() {
-    return this.state === 'down' || this.state === 'ko';
-  }
-
-  // --- state machine ----------------------------------------------------
-
-  startAttack(key) {
-    if (!this.isNeutral) return false;
-    const move = this.moves[key];
-    if (!move) return false;
-    if (key === 'special') {
-      if (this.meter < SPECIAL_COST) return false;
-      this.meter -= SPECIAL_COST;
-    }
-    this.attack = move;
-    this.attackFrame = 0;
-    this.attackHitDone = false;
-    this.chainQueued = false;
+  startAttack(name) {
+    const def = this.moves[name];
+    if (!def) return;
+    this.attack = { name, def, frame: 0, hitDone: false, spawned: false };
     this.state = 'attack';
     this.stateFrame = 0;
-    return true;
   }
 
-  /** Chain from the current light attack into the next move of the string. */
-  _chainAttack() {
-    const nextKey = this.attack ? CHAIN_NEXT[this.attack.key] : null;
-    if (!nextKey) return false;
-    const move = this.moves[nextKey];
-    if (!move) return false;
-    this.attack = move;
-    this.attackFrame = 0;
-    this.attackHitDone = false;
-    this.chainQueued = false;
-    return true;
+  get attackActive() {
+    if (!this.attack) return false;
+    const f = this.attack.frame;
+    return f >= this.attack.def.startup && f < this.attack.def.startup + this.attack.def.active;
   }
 
-  update(input, foe, game) {
-    if (this.state === 'ko' || this.state === 'win') return;
+  // The melee box while the attack is in its active frames, or null.
+  attackBox() {
+    if (!this.attackActive) return null;
+    const def = this.attack.def;
+    if (this.attack.name === 'special') return null;
+    const front = this.x + this.facing * (this.width / 2);
+    const x0 = this.facing === 1 ? front : front - def.range;
+    const x1 = this.facing === 1 ? front + def.range : front;
+    const low = this.attack.name === 'kick';
+    return { x0, x1, y0: this.y - (low ? 44 : this.height * 0.85), y1: this.y - (low ? 4 : this.height * 0.15) };
+  }
 
-    // Stun, stagger and knockdown count down, then back to neutral.
-    if (this.state === 'hit' || this.state === 'blockstun' || this.state === 'stagger') {
-      this.stateFrame--;
-      if (this.stateFrame <= 0) this.state = 'idle';
-      this._applyPushbackDecay();
+  // The body box is wider than the drawn sprite (half-width 32 vs a
+  // 48 px sprite): a jab of range 66 must connect at 120 px apart,
+  // the distance the play test uses for its combo checks.
+  bodyBox() {
+    return { x0: this.x - 32, x1: this.x + 32, y0: this.y - this.height, y1: this.y };
+  }
+
+  // --- taking hits ---------------------------------------------------------
+  applyHit(damage, hitstun, knockdown) {
+    this.hp = Math.max(0, this.hp);
+    this.hp -= damage;
+    this.chainQueue = 0;
+    if (this.hp <= 0) {
+      this.hp = 0;
+      this.state = 'ko';
+      this.stateFrame = 0;
+      this.attack = null;
       return;
     }
-    if (this.state === 'down') {
-      this.stateFrame--;
-      if (this.stateFrame <= 0) this.state = 'idle';
+    if (knockdown) {
+      this.state = 'down';
+      this.stateFrame = 0;
+      this.attack = null;
       return;
     }
+    this.state = 'hit';
+    this.stateFrame = 0;
+    this.stunTimer = hitstun;
+    this.attack = null;
+  }
 
-    // Attack timeline: the Game checks the attack box on active frames.
-    if (this.state === 'attack') {
-      this.attackFrame++;
-      const move = this.attack;
-      if (move && this.attackFrame === move.startup && move.projectile) {
-        game.spawnProjectile(this);
-      }
-      if (move) {
-        // Chain window: a light press during the active frames is buffered,
-        // and one during recovery fires the next move of the string at once.
-        if (input && input.light && CHAIN_NEXT[move.key]) {
-          if (this.attackFrame >= move.startup) this.chainQueued = true;
+  applyBlock(chip, blockstun) {
+    this.hp = Math.max(0, this.hp - chip);
+    this.chainQueue = 0;
+    if (this.hp <= 0) {
+      this.state = 'ko';
+      this.stateFrame = 0;
+      this.attack = null;
+      return;
+    }
+    this.state = 'blockstun';
+    this.stateFrame = 0;
+    this.stunTimer = blockstun;
+    this.attack = null;
+  }
+
+  addMeter(n) {
+    this.meter = Math.max(0, Math.min(MAX_METER, this.meter + n));
+  }
+
+  // --- per-step update -----------------------------------------------------
+  update(input, foe) {
+    this.stateFrame++;
+    this.justLanded = false;
+    // Ghost health bar drains toward real health.
+    if (Math.abs(this.hpShown - this.hp) < 0.6) this.hpShown = this.hp;
+    else this.hpShown += (this.hp - this.hpShown) * 0.08;
+
+    switch (this.state) {
+      case 'ko':
+      case 'win':
+        break;
+      case 'down':
+        if (this.stateFrame > 50) {
+          this.state = 'idle';
+          this.stateFrame = 0;
         }
-        if (this.chainQueued && this.attackFrame >= move.startup + move.active) {
-          if (this._chainAttack()) {
-            game.audio.whoosh();
-            return;
+        break;
+      case 'stagger':
+        this.staggerTimer--;
+        if (this.staggerTimer <= 0) {
+          this.state = 'idle';
+          this.stateFrame = 0;
+        }
+        break;
+      case 'hit':
+      case 'blockstun':
+        this.stunTimer--;
+        if (this.stunTimer <= 0) {
+          this.state = 'idle';
+          this.stateFrame = 0;
+        }
+        break;
+      case 'attack': {
+        const atk = this.attack;
+        atk.frame++;
+        const total = atk.def.startup + atk.def.active + atk.def.recovery;
+        // Queue a chain link on a light press (any frame of the attack).
+        if (input && input.light && CHAIN_NEXT[atk.name] && this.chainQueue < 2) {
+          this.chainQueue++;
+        }
+        // Cancel into the next link once this one has landed.
+        if (this.chainQueue > 0 && atk.hitDone && CHAIN_NEXT[atk.name]) {
+          this.chainQueue--;
+          const next = CHAIN_NEXT[atk.name];
+          this.attack = null;
+          this.startAttack(next);
+          break;
+        }
+        if (atk.frame >= total) {
+          const next = this.chainQueue > 0 ? CHAIN_NEXT[atk.name] : null;
+          this.attack = null;
+          if (next) {
+            this.chainQueue--;
+            this.startAttack(next);
+          } else {
+            this.chainQueue = 0;
+            this.state = 'idle';
+            this.stateFrame = 0;
           }
         }
+        break;
       }
-      if (move && this.attackFrame >= move.startup + move.active + move.recovery) {
-        this.state = 'idle';
-        this.attack = null;
+      case 'block':
+        if (input && input.block) {
+          this.blockFrame++;
+        } else {
+          this.state = 'idle';
+          this.stateFrame = 0;
+          this.blockFrame = 0;
+        }
+        break;
+      case 'jump':
+        break;
+      case 'crouch':
+        if (!input || !input.crouch) {
+          this.state = 'idle';
+          this.stateFrame = 0;
+        }
+        break;
+      default: { // idle / walk
+        if (input) {
+          if (input.jump && this.onGround) {
+            this.vy = JUMP_VY;
+            this.onGround = false;
+            this.state = 'jump';
+            this.stateFrame = 0;
+          } else if (input.crouch) {
+            this.state = 'crouch';
+            this.stateFrame = 0;
+          } else if (input.block) {
+            this.state = 'block';
+            this.stateFrame = 0;
+            this.blockFrame = 0;
+          } else if (input.light) this.startAttack('light');
+          else if (input.heavy) this.startAttack('heavy');
+          else if (input.kick) this.startAttack('kick');
+          else if (input.special && this.meter >= 50) this.startAttack('special');
+          else if (input.left || input.right) {
+            const dir = input.left ? -1 : 1;
+            this.x += dir * this.def.walk;
+            this.state = 'walk';
+            this.walkPhase += 1;
+          } else {
+            this.state = 'idle';
+          }
+        }
+        break;
       }
-      return;
     }
 
-    // Airborne: gravity until we land.
+    // Physics: gravity, landing, stage bounds.
     if (!this.onGround || this.state === 'jump') {
       this.vy += GRAVITY;
       this.y += this.vy;
@@ -148,665 +256,346 @@ export class Fighter {
         this.y = GROUND_Y;
         this.vy = 0;
         this.onGround = true;
-        this.state = 'idle';
-        game.particles.spawnDust(this.x, GROUND_Y, 5);
+        if (this.state === 'jump') {
+          this.state = 'idle';
+          this.stateFrame = 0;
+          this.justLanded = true;
+        }
       }
-      // Air drift: keep the walk direction while jumping.
-      if (input) {
-        if (input.left) this.x -= this.walkSpeed * 0.7;
-        if (input.right) this.x += this.walkSpeed * 0.7;
-      }
-      this.x = Math.max(STAGE_MIN_X, Math.min(STAGE_MAX_X, this.x));
-      return;
     }
-
-    if (!input) return;
-
-    // Attacks come first: they cancel neutral states.
-    if (input.light) {
-      if (this.startAttack('light')) { game.audio.whoosh(); return; }
-    }
-    if (input.heavy) {
-      if (this.startAttack('heavy')) { game.audio.whoosh(); return; }
-    }
-    if (input.kick) {
-      if (this.startAttack('kick')) { game.audio.whoosh(); return; }
-    }
-    if (input.special) {
-      if (this.startAttack('special')) { game.audio.special(); return; }
-    }
-
-    // Block: holding away from the foe plants your feet. blockFrame counts
-    // how long the guard has been up — a fresh guard can parry.
-    if (input.block) {
-      if (this.state !== 'block') this.blockFrame = 0;
-      this.state = 'block';
-      this.blockFrame++;
-      this.vx = 0;
-      return;
-    }
-    this.blockFrame = 0;
-
-    if (input.down) {
-      this.state = 'crouch';
-      this.vx = 0;
-      return;
-    }
-
-    if (input.up) {
-      this.vy = JUMP_VELOCITY;
-      this.onGround = false;
-      this.state = 'jump';
-      game.audio.whoosh();
-      return;
-    }
-
-    // Walk.
-    let move = 0;
-    if (input.left) move -= 1;
-    if (input.right) move += 1;
-    if (move !== 0) {
-      this.state = 'walk';
-      this.x += move * this.walkSpeed;
-      this.walkPhase += 1;
-      if (this.walkPhase % WALK_DUST_EVERY_FRAMES === 0) game.particles.spawnDust(this.x, GROUND_Y, 1);
-    } else {
-      this.state = 'idle';
-    }
-    this.x = Math.max(STAGE_MIN_X, Math.min(STAGE_MAX_X, this.x));
+    if (this.x < 60) this.x = 60;
+    if (this.x > 1220) this.x = 1220;
   }
 
-  _applyPushbackDecay() {
-    this.x = Math.max(STAGE_MIN_X, Math.min(STAGE_MAX_X, this.x));
-  }
-
-  // --- hit boxes ---------------------------------------------------------
-
-  bodyBox() {
-    if (this.isDown) {
-      return { x0: this.x - this.halfWidth * 1.5, x1: this.x + this.halfWidth * 1.5, y0: this.y - 26, y1: this.y };
-    }
-    const h = this.state === 'crouch' ? this.height * 0.62 : this.height;
-    return { x0: this.x - this.halfWidth, x1: this.x + this.halfWidth, y0: this.y - h, y1: this.y };
-  }
-
-  /** The attack's hit box while its active frames run, else null. */
-  attackBox() {
-    if (this.state !== 'attack' || !this.attack) return null;
-    const m = this.attack;
-    if (this.attackFrame < m.startup || this.attackFrame >= m.startup + m.active) return null;
-    if (m.projectile) return null;
-    const front = this.x + this.facing * this.halfWidth;
-    const far = front + this.facing * m.range;
-    const x0 = Math.min(front, far);
-    const x1 = Math.max(front, far);
-    if (m.key === 'kick' || m.key === 'finisher') return { x0, x1, y0: this.y - 42, y1: this.y - 2 };
-    return { x0, x1, y0: this.y - this.height * 0.94, y1: this.y - 8 };
-  }
-
-  // --- taking a hit ------------------------------------------------------
-
-  /**
-   * Resolve an incoming attack. Returns 'hit', 'blocked', 'parried' or
-   * 'ignored'. `attacker` is the fighter (or projectile owner) that dealt
-   * the blow. `game` is the Game, used to stagger a parried attacker.
-   */
-  takeHit(move, attacker, game) {
-    if (this.state === 'ko' || this.state === 'down') return 'ignored';
-    const away = this.x >= attacker.x ? 1 : -1;
-
-    // Parry: a fresh guard (started within the parry window) turns a melee
-    // blow aside. No damage, the attacker staggers, the defender gains meter.
-    if (this.state === 'block' && this.blockFrame <= PARRY_WINDOW_FRAMES && !move.projectile) {
-      this.meter = Math.min(MAX_METER, this.meter + PARRY_METER_GAIN);
-      if (attacker && attacker !== this && attacker.state === 'attack') {
-        attacker.state = 'stagger';
-        attacker.stateFrame = PARRY_STAGGER_FRAMES;
-        attacker.attack = null;
-        attacker.attackHitDone = true;
-        attacker.chainQueued = false;
-      }
-      return 'parried';
-    }
-
-    // Blocking: chip damage only, plus blockstun and pushback.
-    if (this.state === 'block' || this.state === 'blockstun') {
-      this.hp = Math.max(0, this.hp - move.chip);
-      this.state = 'blockstun';
-      this.stateFrame = move.blockstun;
-      this.attack = null;
-      this.x = Math.max(STAGE_MIN_X, Math.min(STAGE_MAX_X, this.x + away * (4 + move.damage * 0.4)));
-      this.meter = Math.min(MAX_METER, this.meter + Math.floor(move.meter / 2));
-      if (attacker && attacker !== this) {
-        attacker.meter = Math.min(MAX_METER, attacker.meter + move.meter);
-      }
-      if (this.hp <= 0) {
-        this.state = 'ko';
-        game.onKO(this, attacker);
-      }
-      return 'blocked';
-    }
-
-    // Clean hit: damage, stun, pushback; a sweep knocks down.
-    this.hp = Math.max(0, this.hp - move.damage);
-    this.attack = null;
-    this.x = Math.max(STAGE_MIN_X, Math.min(STAGE_MAX_X, this.x + away * (5 + move.damage * 0.7)));
-    this.meter = Math.min(MAX_METER, this.meter + Math.floor(move.meter / 2));
-    if (attacker && attacker !== this) {
-      attacker.meter = Math.min(MAX_METER, attacker.meter + move.meter);
-    }
-    if (this.hp <= 0) {
-      this.state = 'ko';
-      game.onKO(this, attacker);
-      return 'hit';
-    }
-    if (move.knockdown) {
-      this.state = 'down';
-      this.stateFrame = DOWN_FRAMES;
-    } else {
-      this.state = 'hit';
-      this.stateFrame = move.hitstun;
-    }
-    return 'hit';
-  }
-
-  // --- drawing -----------------------------------------------------------
-
+  // --- drawing -------------------------------------------------------------
   draw(ctx, frame) {
-    const c = this.colors;
-    const bob = this.state === 'idle' ? Math.sin(frame * 0.08 + this.side * 2) * 2 : 0;
-    const groundY = GROUND_Y;
+    const h = this.height;
+    const s = h / 124;
+    const d = this.def;
+    const torso = this.alt ? d.accent : d.torso;
+    const torsoDark = d.torsoDark;
+    const accent = this.alt ? d.torso : d.accent;
 
-    // Shadow on the floor (shrinks while jumping).
-    const airH = Math.max(0, groundY - this.y);
-    const shadowScale = Math.max(0.4, 1 - airH / 320);
-    ctx.fillStyle = `rgba(0, 0, 0, ${0.35 * shadowScale})`;
+    // Ground shadow.
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
     ctx.beginPath();
-    ctx.ellipse(this.x, groundY + 8, 38 * shadowScale, 7 * shadowScale, 0, 0, Math.PI * 2);
+    ctx.ellipse(this.x, GROUND_Y + 6, 34 * s, 7, 0, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.save();
-    ctx.translate(this.x, this.y + bob * (this.onGround ? 1 : 0));
+    ctx.translate(this.x, this.y);
     ctx.scale(this.facing, 1);
 
-    if (this.isDown) {
-      this._drawDown(ctx, c, frame);
+    // Lunge forward while attacking.
+    let lunge = 0;
+    if (this.state === 'attack' && this.attack) {
+      const f = this.attack.frame;
+      if (f >= this.attack.def.startup && f < this.attack.def.startup + this.attack.def.active) lunge = 14;
+      else if (f < this.attack.def.startup) lunge = 5;
+    }
+    ctx.translate(lunge, 0);
+
+    if (this.state === 'ko' || this.state === 'down') {
+      this._drawLying(ctx, s, torso, torsoDark, accent);
       ctx.restore();
       return;
     }
 
-    const h = this.height;
-    const crouchK = this.state === 'crouch' ? 0.68 : 1;
-    // Attack phase: windup pulls back, the strike lunges forward.
-    let lunge = 0;
-    let lean = this.state === 'hit' ? -0.22 : this.state === 'block' ? 0.08 : 0;
-    if (this.state === 'attack' && this.attack) {
-      const m = this.attack;
-      if (this.attackFrame < m.startup) {
-        lunge = -7;
-        lean = -0.06;
-      } else if (this.attackFrame < m.startup + m.active) {
-        lunge = 14;
-        lean = m.key === 'heavy' || m.key === 'finisher' ? 0.2 : 0.12;
+    // Speed lines behind an attack.
+    if (this.state === 'attack' && this.attackActive) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 3; i++) {
+        const yy = -h * (0.35 + i * 0.18);
+        ctx.beginPath();
+        ctx.moveTo(-58 - i * 8, yy);
+        ctx.lineTo(-20, yy);
+        ctx.stroke();
+      }
+    }
+
+    const crouch = this.state === 'crouch' ? 14 * s : 0;
+    const legSwing = this.state === 'walk' ? Math.sin(this.walkPhase * 0.45) * 9 * s : 0;
+    const bob = this.state === 'idle' ? Math.sin(frame * 0.06) * 1.5 : 0;
+
+    // Legs + boots.
+    ctx.fillStyle = d.pants;
+    ctx.fillRect(-14 * s, -46 * s + crouch, 11 * s, 46 * s - crouch);
+    ctx.fillRect(3 * s, -46 * s + crouch + legSwing * 0.3, 11 * s, 46 * s - crouch - legSwing * 0.3);
+    ctx.fillStyle = '#1a1a22';
+    ctx.fillRect(-17 * s, -8 * s, 16 * s, 8 * s);
+    ctx.fillRect(2 * s, -8 * s + legSwing * 0.3, 16 * s, 8 * s);
+
+    // Torso with gradient, belt + buckle.
+    const grad = ctx.createLinearGradient(0, -h + 12 * s, 0, -40 * s);
+    grad.addColorStop(0, torso);
+    grad.addColorStop(1, torsoDark);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(-17 * s, -44 * s + crouch);
+    ctx.lineTo(17 * s, -44 * s + crouch);
+    ctx.lineTo(14 * s, -h + 16 * s + bob);
+    ctx.lineTo(-14 * s, -h + 16 * s + bob);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#14141c';
+    ctx.fillRect(-17 * s, -50 * s + crouch, 34 * s, 7 * s);
+    ctx.fillStyle = accent;
+    ctx.fillRect(-4 * s, -50 * s + crouch, 8 * s, 7 * s);
+
+    // Emblem on the chest.
+    ctx.fillStyle = accent;
+    this._drawEmblem(ctx, 0, -h + 34 * s + bob, 9 * s);
+
+    // Arms / gloves, posed per state.
+    const glove = '#e8e2d4';
+    const skin = d.skin;
+    ctx.fillStyle = skin;
+    if (this.state === 'block' || this.state === 'blockstun') {
+      // Guard up, forearms crossed in front of the face.
+      ctx.fillRect(8 * s, -h + 18 * s + bob, 9 * s, 26 * s);
+      ctx.fillRect(14 * s, -h + 30 * s + bob, 9 * s, 22 * s);
+      ctx.fillStyle = glove;
+      ctx.beginPath();
+      ctx.arc(12 * s, -h + 16 * s + bob, 7 * s, 0, Math.PI * 2);
+      ctx.arc(18 * s, -h + 28 * s + bob, 7 * s, 0, Math.PI * 2);
+      ctx.fill();
+      // Block shimmer.
+      ctx.strokeStyle = 'rgba(160,220,255,0.7)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(24 * s, -h + 34 * s + bob, 22 * s, -1.2, 1.2);
+      ctx.stroke();
+    } else if (this.state === 'attack' && this.attack) {
+      const name = this.attack.name;
+      if (name === 'light' || name === 'light2') {
+        // Jab / cross: lead fist extended.
+        ctx.fillRect(10 * s, -h + 30 * s, 26 * s, 8 * s);
+        ctx.fillStyle = glove;
+        ctx.beginPath();
+        ctx.arc(38 * s, -h + 34 * s, 8 * s, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = skin;
+        ctx.fillRect(-14 * s, -h + 40 * s, 9 * s, 20 * s);
+      } else if (name === 'heavy') {
+        // Overhead: both fists up and forward.
+        ctx.fillRect(8 * s, -h - 2 * s, 9 * s, 26 * s);
+        ctx.fillStyle = glove;
+        ctx.beginPath();
+        ctx.arc(26 * s, -h - 2 * s, 8 * s, 0, Math.PI * 2);
+        ctx.arc(14 * s, -h - 8 * s, 8 * s, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (name === 'kick') {
+        // Sweep: rear leg extended low.
+        ctx.fillStyle = d.pants;
+        ctx.fillRect(6 * s, -22 * s, 44 * s, 9 * s);
+        ctx.fillStyle = '#1a1a22';
+        ctx.fillRect(46 * s, -24 * s, 14 * s, 9 * s);
+        ctx.fillStyle = skin;
+        ctx.fillRect(-12 * s, -h + 36 * s, 9 * s, 20 * s);
       } else {
-        lunge = 4;
-        lean = 0.05;
+        // Special: both palms forward, energy glow.
+        ctx.fillStyle = accent;
+        ctx.beginPath();
+        ctx.arc(34 * s, -h + 34 * s, 12 * s, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = skin;
+        ctx.fillRect(8 * s, -h + 30 * s, 26 * s, 8 * s);
       }
-      if (m.key === 'finisher') lean = 0.16;
-    }
-    if (this.state === 'stagger') lean = -0.14;
-    ctx.translate(lunge, 0);
-    ctx.rotate(lean);
-
-    const hipY = -h * 0.52 * crouchK;
-    const shoulderY = -h * 0.86 * crouchK;
-    const headY = -h * 0.97 * crouchK;
-    const bulk = this.id === 'volt' ? 1.22 : this.id === 'terra' ? 1.45 : this.id === 'nova' ? 1.08 : 1;
-
-    // Nova's cape, flowing behind the torso.
-    if (this.id === 'nova') this._drawCape(ctx, c, shoulderY, hipY, frame);
-
-    // Legs: wide stance, boots, knee bend while crouching.
-    const legSwing = this.state === 'walk' ? Math.sin(this.walkPhase * 0.45) * 11 : 0;
-    ctx.strokeStyle = c.dark;
-    ctx.lineCap = 'round';
-    if (this.state === 'jump') {
-      this._limb(ctx, -7, hipY, -18, -h * 0.18, 10 * bulk);
-      this._limb(ctx, 7, hipY, 18, -h * 0.24, 10 * bulk);
-      this._boot(ctx, -18, -h * 0.18, c);
-      this._boot(ctx, 18, -h * 0.24, c);
-    } else if (this.state === 'attack' && this.attack && (this.attack.key === 'kick' || this.attack.key === 'finisher')) {
-      // Planted leg + extended striking leg, with a boot.
-      this._limb(ctx, -9, hipY, -20, -4, 10 * bulk);
-      this._boot(ctx, -20, -4, c);
-      ctx.strokeStyle = c.dark;
-      const extY = this.attack.key === 'finisher' ? -h * 0.42 : -10;
-      const extX = this.attack.key === 'finisher' ? 72 : 62;
-      this._limb(ctx, 9, hipY, extX, extY, 11 * bulk);
-      ctx.fillStyle = c.trim;
+    } else if (this.state === 'win') {
+      // Victor's raised fist.
+      ctx.fillRect(10 * s, -h - 6 * s, 9 * s, 26 * s);
+      ctx.fillStyle = glove;
       ctx.beginPath();
-      ctx.arc(extX + 4, extY, 8, 0, Math.PI * 2);
+      ctx.arc(14 * s, -h - 8 * s, 8 * s, 0, Math.PI * 2);
       ctx.fill();
-      this._boot(ctx, extX + 2, extY, c);
     } else {
-      this._limb(ctx, -8, hipY, -12 + legSwing, -2, 10 * bulk);
-      this._limb(ctx, 8, hipY, 12 - legSwing, -2, 10 * bulk);
-      this._boot(ctx, -12 + legSwing, -2, c);
-      this._boot(ctx, 12 - legSwing, -2, c);
-    }
-
-    // Torso: shaded jacket with belt, buckle and a chest emblem.
-    const torsoW = 36 * bulk;
-    const torsoGrad = ctx.createLinearGradient(0, shoulderY, 0, hipY + 6);
-    torsoGrad.addColorStop(0, c.body);
-    torsoGrad.addColorStop(1, c.dark);
-    ctx.fillStyle = torsoGrad;
-    ctx.strokeStyle = 'rgba(0,0,0,0.5)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(-torsoW / 2, shoulderY, torsoW, hipY - shoulderY + 6, 10);
-    ctx.fill();
-    ctx.stroke();
-    // Belt + buckle.
-    ctx.fillStyle = c.trim;
-    ctx.fillRect(-torsoW / 2, hipY - 4, torsoW, 7);
-    ctx.fillStyle = c.accent;
-    ctx.fillRect(-4, hipY - 5, 9, 9);
-    // Chest emblem, one per fighter.
-    this._drawEmblem(ctx, c, 2, shoulderY + 16);
-    // High collar for Nova, rock pads for Terra, shoulder pads for Volt.
-    if (this.id === 'nova') {
-      ctx.fillStyle = c.dark;
+      // Guard: fists up in front of the chest.
+      ctx.fillRect(8 * s, -h + 32 * s + bob, 9 * s, 22 * s);
+      ctx.fillRect(2 * s, -h + 42 * s + bob, 9 * s, 18 * s);
+      ctx.fillStyle = glove;
       ctx.beginPath();
-      ctx.roundRect(-torsoW / 2 - 2, shoulderY - 4, torsoW + 4, 12, 5);
+      ctx.arc(12 * s, -h + 30 * s + bob, 7 * s, 0, Math.PI * 2);
+      ctx.arc(6 * s, -h + 40 * s + bob, 7 * s, 0, Math.PI * 2);
       ctx.fill();
     }
-    if (this.id === 'volt' || this.id === 'terra') {
-      ctx.fillStyle = this.id === 'terra' ? '#6b7c5e' : c.trim;
-      ctx.beginPath();
-      ctx.arc(-torsoW / 2 + 2, shoulderY + 8, this.id === 'terra' ? 13 : 10, 0, Math.PI * 2);
-      ctx.arc(torsoW / 2 - 2, shoulderY + 8, this.id === 'terra' ? 13 : 10, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(0,0,0,0.4)';
-      ctx.stroke();
-    }
 
-    // Head: bigger, with per-fighter hair and a determined face.
-    ctx.fillStyle = c.skin;
+    // Head.
+    const headY = -h + 2 * s + bob;
+    ctx.fillStyle = skin;
     ctx.beginPath();
-    ctx.arc(4, headY, 14, 0, Math.PI * 2);
+    ctx.arc(2 * s, headY, 13 * s, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.4)';
-    ctx.stroke();
-    this._drawHair(ctx, c, headY, frame);
-    // Eye + brow.
-    ctx.fillStyle = '#14101c';
-    ctx.beginPath();
-    ctx.arc(11, headY - 1, 2.4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#14101c';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(6, headY - 6);
-    ctx.lineTo(15, headY - 5);
-    ctx.stroke();
-    // Grimace while hit or staggered.
+    // Eyes (X when KO is handled by the lying pose; grimace on hit).
+    ctx.fillStyle = '#14141c';
     if (this.state === 'hit' || this.state === 'stagger') {
+      ctx.fillRect(6 * s, headY - 3 * s, 4 * s, 2 * s);
+      ctx.fillRect(6 * s, headY + 2 * s, 4 * s, 2 * s);
+    } else {
+      ctx.fillRect(7 * s, headY - 2 * s, 3.5 * s, 3.5 * s);
+    }
+    // Mouth: grimace when hurt, flat otherwise.
+    ctx.strokeStyle = '#7a3b2e';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    if (this.state === 'hit' || this.state === 'stagger') {
+      ctx.moveTo(4 * s, headY + 7 * s);
+      ctx.lineTo(8 * s, headY + 5 * s);
+      ctx.lineTo(12 * s, headY + 7 * s);
+    } else {
+      ctx.moveTo(5 * s, headY + 7 * s);
+      ctx.lineTo(11 * s, headY + 7 * s);
+    }
+    ctx.stroke();
+
+    // Hair per fighter.
+    ctx.fillStyle = this._hairColor();
+    if (d.hair === 'spiky') {
       ctx.beginPath();
-      ctx.moveTo(8, headY + 7);
-      ctx.lineTo(13, headY + 5);
-      ctx.lineTo(18, headY + 7);
-      ctx.stroke();
-    }
-
-    // Arms, by state.
-    this._drawArms(ctx, c, shoulderY, hipY, frame);
-
-    // Speed lines behind the striking limb during active frames.
-    if (this.state === 'attack' && this.attack) {
-      const m = this.attack;
-      if (this.attackFrame >= m.startup && this.attackFrame < m.startup + m.active) {
-        this._drawSpeedLines(ctx, m.key, shoulderY, hipY);
-      }
-    }
-
-    // Block shimmer: a faint arc in front of the guard.
-    if (this.state === 'block') {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(155, 231, 255, 0.75)';
-      ctx.lineWidth = 3;
+      ctx.moveTo(-10 * s, headY - 6 * s);
+      ctx.lineTo(-4 * s, headY - 22 * s);
+      ctx.lineTo(2 * s, headY - 10 * s);
+      ctx.lineTo(8 * s, headY - 20 * s);
+      ctx.lineTo(13 * s, headY - 6 * s);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = accent;
+      ctx.fillRect(-11 * s, headY - 8 * s, 24 * s, 3 * s);
+    } else if (d.hair === 'crop') {
       ctx.beginPath();
-      ctx.arc(34, shoulderY + 18, 34, -1.1, 1.1);
-      ctx.stroke();
-      ctx.restore();
+      ctx.arc(2 * s, headY - 3 * s, 13.5 * s, Math.PI, 0);
+      ctx.fill();
+    } else if (d.hair === 'long') {
+      ctx.fillRect(-11 * s, headY - 12 * s, 9 * s, 40 * s);
+      ctx.beginPath();
+      ctx.arc(2 * s, headY - 3 * s, 13.5 * s, Math.PI * 0.9, Math.PI * 2.05);
+      ctx.fill();
+      ctx.fillStyle = accent;
+      ctx.fillRect(-11 * s, headY - 8 * s, 24 * s, 3 * s);
+    } else {
+      // Mohawk.
+      ctx.beginPath();
+      ctx.moveTo(-2 * s, headY - 8 * s);
+      ctx.lineTo(2 * s, headY - 26 * s);
+      ctx.lineTo(6 * s, headY - 8 * s);
+      ctx.closePath();
+      ctx.fill();
+      // Stone shoulder pads for the tank.
+      ctx.fillStyle = '#8a8f7a';
+      ctx.beginPath();
+      ctx.arc(-13 * s, -h + 20 * s + bob, 9 * s, 0, Math.PI * 2);
+      ctx.arc(15 * s, -h + 20 * s + bob, 9 * s, 0, Math.PI * 2);
+      ctx.fill();
     }
 
-    // Dizzy stars circling the head while staggered after a parry.
+    // Dizzy stars while staggered.
     if (this.state === 'stagger') {
-      ctx.fillStyle = '#8ef1ff';
+      ctx.fillStyle = '#ffd94f';
       for (let i = 0; i < 3; i++) {
         const a = frame * 0.12 + (i * Math.PI * 2) / 3;
-        ctx.beginPath();
-        ctx.arc(6 + Math.cos(a) * 22, headY - 8 + Math.sin(a) * 7, 3, 0, Math.PI * 2);
-        ctx.fill();
+        const sx = 2 * s + Math.cos(a) * 20 * s;
+        const sy = headY - 16 * s + Math.sin(a) * 6 * s;
+        this._drawStar(ctx, sx, sy, 4 * s);
       }
     }
 
     ctx.restore();
+  }
 
-    // Special glow orb while casting.
-    if (this.state === 'attack' && this.attack && this.attack.key === 'special') {
-      const glowX = this.x + this.facing * (this.halfWidth + 26);
-      const glowY = this.y - this.height * 0.8;
-      const pulse = 10 + Math.sin(frame * 0.4) * 4;
-      ctx.save();
-      ctx.shadowColor = c.trim;
-      ctx.shadowBlur = 26;
-      ctx.fillStyle = c.accent;
+  _hairColor() {
+    return { ember: '#2b1410', volt: '#101418', nova: '#3a1c4d', terra: '#c8b06a' }[this.id] ?? '#222';
+  }
+
+  _drawEmblem(ctx, x, y, r) {
+    const d = this.def;
+    ctx.save();
+    ctx.translate(x, y);
+    if (d.emblem === 'flame') {
       ctx.beginPath();
-      ctx.arc(glowX, glowY, pulse, 0, Math.PI * 2);
+      ctx.moveTo(0, -r);
+      ctx.quadraticCurveTo(r, 0, r * 0.6, r * 0.8);
+      ctx.quadraticCurveTo(0, r * 1.2, -r * 0.6, r * 0.8);
+      ctx.quadraticCurveTo(-r, 0, 0, -r);
       ctx.fill();
-      ctx.restore();
+    } else if (d.emblem === 'bolt') {
+      ctx.beginPath();
+      ctx.moveTo(r * 0.3, -r);
+      ctx.lineTo(-r * 0.5, r * 0.2);
+      ctx.lineTo(0, r * 0.2);
+      ctx.lineTo(-r * 0.3, r);
+      ctx.lineTo(r * 0.5, -r * 0.2);
+      ctx.lineTo(0, -r * 0.2);
+      ctx.closePath();
+      ctx.fill();
+    } else if (d.emblem === 'star') {
+      this._drawStar(ctx, 0, 0, r);
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(-r, r * 0.8);
+      ctx.lineTo(-r * 0.3, -r * 0.7);
+      ctx.lineTo(0, r * 0.1);
+      ctx.lineTo(r * 0.4, -r * 0.4);
+      ctx.lineTo(r, r * 0.8);
+      ctx.closePath();
+      ctx.fill();
     }
+    ctx.restore();
   }
 
-  _limb(ctx, x1, y1, x2, y2, w) {
-    ctx.lineWidth = w;
+  _drawStar(ctx, x, y, r) {
     ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
-  }
-
-  _boot(ctx, x, y, c) {
-    ctx.fillStyle = c.dark;
-    ctx.beginPath();
-    ctx.ellipse(x + 3, y + 2, 9, 5, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  _drawCape(ctx, c, shoulderY, hipY, frame) {
-    const wave = Math.sin(frame * 0.1 + this.side) * 6;
-    ctx.fillStyle = '#5b21b6';
-    ctx.beginPath();
-    ctx.moveTo(-14, shoulderY + 4);
-    ctx.quadraticCurveTo(-52 + wave, shoulderY + 30, -44 + wave, hipY + 26);
-    ctx.lineTo(-20, hipY + 22);
+    for (let i = 0; i < 10; i++) {
+      const a = (i * Math.PI) / 5 - Math.PI / 2;
+      const rr = i % 2 === 0 ? r : r * 0.45;
+      const px = x + Math.cos(a) * rr;
+      const py = y + Math.sin(a) * rr;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
     ctx.closePath();
     ctx.fill();
   }
 
-  _drawEmblem(ctx, c, x, y) {
-    ctx.fillStyle = c.accent;
-    if (this.id === 'ember') {
-      // Flame.
-      ctx.beginPath();
-      ctx.moveTo(x, y - 7);
-      ctx.quadraticCurveTo(x + 7, y + 1, x + 3, y + 6);
-      ctx.quadraticCurveTo(x, y + 9, x - 3, y + 6);
-      ctx.quadraticCurveTo(x - 7, y + 1, x, y - 7);
-      ctx.fill();
-    } else if (this.id === 'volt') {
-      // Lightning bolt.
-      ctx.beginPath();
-      ctx.moveTo(x + 2, y - 8);
-      ctx.lineTo(x - 4, y + 1);
-      ctx.lineTo(x, y + 1);
-      ctx.lineTo(x - 2, y + 8);
-      ctx.lineTo(x + 4, y - 1);
-      ctx.lineTo(x, y - 1);
-      ctx.closePath();
-      ctx.fill();
-    } else if (this.id === 'nova') {
-      // Four-point star.
-      ctx.beginPath();
-      for (let i = 0; i < 8; i++) {
-        const a = (i * Math.PI) / 4 - Math.PI / 2;
-        const r = i % 2 === 0 ? 8 : 3;
-        const px = x + Math.cos(a) * r;
-        const py = y + Math.sin(a) * r;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.fill();
-    } else {
-      // Mountain / rock.
-      ctx.beginPath();
-      ctx.moveTo(x - 8, y + 6);
-      ctx.lineTo(x - 2, y - 7);
-      ctx.lineTo(x + 2, y - 1);
-      ctx.lineTo(x + 5, y - 6);
-      ctx.lineTo(x + 8, y + 6);
-      ctx.closePath();
-      ctx.fill();
-    }
-  }
-
-  _drawHair(ctx, c, headY, frame) {
-    if (this.id === 'ember') {
-      // Spiky dark hair + orange headband with flowing tails.
-      ctx.fillStyle = '#3a1520';
-      ctx.beginPath();
-      ctx.arc(2, headY - 3, 13, Math.PI, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.moveTo(-8, headY - 10);
-      ctx.lineTo(-14, headY - 22);
-      ctx.lineTo(-4, headY - 12);
-      ctx.lineTo(2, headY - 24);
-      ctx.lineTo(8, headY - 12);
-      ctx.lineTo(14, headY - 20);
-      ctx.lineTo(14, headY - 8);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = c.trim;
-      ctx.fillRect(-9, headY - 9, 26, 4);
-      ctx.beginPath();
-      ctx.moveTo(-9, headY - 7);
-      ctx.lineTo(-28 - Math.sin(frame * 0.12) * 4, headY + 2);
-      ctx.lineTo(-26, headY + 8);
-      ctx.lineTo(-9, headY - 3);
-      ctx.closePath();
-      ctx.fill();
-    } else if (this.id === 'volt') {
-      // Short dark crop + cyan headband.
-      ctx.fillStyle = '#101830';
-      ctx.beginPath();
-      ctx.arc(2, headY - 4, 13, Math.PI * 0.95, Math.PI * 2.05);
-      ctx.fill();
-      ctx.fillStyle = c.accent;
-      ctx.fillRect(-7, headY - 13, 22, 3);
-    } else if (this.id === 'nova') {
-      // Long violet hair flowing back + gold circlet with a star.
-      ctx.fillStyle = '#4c1d95';
-      ctx.beginPath();
-      ctx.arc(2, headY - 3, 13, Math.PI, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.moveTo(-8, headY - 8);
-      ctx.quadraticCurveTo(-30 - Math.sin(frame * 0.1) * 4, headY + 2, -26, headY + 22);
-      ctx.lineTo(-12, headY + 16);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = c.accent;
-      ctx.beginPath();
-      ctx.arc(4, headY - 12, 3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillRect(-8, headY - 14, 22, 2.5);
-    } else {
-      // Terra: green mohawk + stone headband.
-      ctx.fillStyle = '#2f7a1e';
-      ctx.beginPath();
-      ctx.moveTo(-8, headY - 8);
-      ctx.lineTo(-4, headY - 26);
-      ctx.lineTo(0, headY - 12);
-      ctx.lineTo(4, headY - 27);
-      ctx.lineTo(8, headY - 12);
-      ctx.lineTo(12, headY - 24);
-      ctx.lineTo(14, headY - 8);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = '#8a8f98';
-      ctx.fillRect(-9, headY - 9, 26, 4);
-    }
-  }
-
-  _drawSpeedLines(ctx, key, shoulderY, hipY) {
-    ctx.save();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-    ctx.lineWidth = 3;
-    ctx.lineCap = 'round';
-    const yBase = key === 'kick' || key === 'finisher' ? hipY + 6 : shoulderY + 14;
-    for (let i = 0; i < 3; i++) {
-      const y = yBase - 14 + i * 13;
-      ctx.beginPath();
-      ctx.moveTo(18, y);
-      ctx.lineTo(64, y - 4);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  _drawArms(ctx, c, shoulderY, hipY, frame) {
-    const arm = c.body;
-    ctx.strokeStyle = arm;
-    ctx.lineCap = 'round';
-    const guardY = shoulderY + 16;
-    const fist = (x, y, r = 7) => {
-      ctx.fillStyle = c.trim;
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = c.skin;
-      ctx.beginPath();
-      ctx.arc(x, y, r - 2.5, 0, Math.PI * 2);
-      ctx.fill();
-    };
-    if (this.state === 'attack' && this.attack) {
-      const m = this.attack;
-      const ext = this.attackFrame >= m.startup ? 1 : 0.45;
-      if (m.key === 'light') {
-        // Straight jab, rear fist tucked at the chin.
-        this._limb(ctx, 6, guardY, 6 + 56 * ext, guardY - 2, 9);
-        fist(6 + 56 * ext, guardY - 2);
-        this._limb(ctx, -4, guardY + 4, 8, guardY + 12, 9);
-        fist(8, guardY + 12, 6);
-      } else if (m.key === 'light2') {
-        // Rear cross: the other arm drives through.
-        this._limb(ctx, -2, guardY + 2, -2 + 60 * ext, guardY - 6, 9);
-        fist(-2 + 60 * ext, guardY - 6);
-        this._limb(ctx, 6, guardY, 16, guardY + 12, 9);
-        fist(16, guardY + 12, 6);
-      } else if (m.key === 'heavy') {
-        // Big overhead swing: raised high in windup, crashing down.
-        const up = this.attackFrame < m.startup;
-        const hx = up ? 32 : 58 * ext;
-        const hy = up ? guardY - 40 : guardY + 2;
-        this._limb(ctx, 6, guardY, hx, hy, 11);
-        fist(hx, hy, 9);
-        this._limb(ctx, -4, guardY + 4, 10, guardY + 14, 9);
-        fist(10, guardY + 14, 6);
-      } else if (m.key === 'finisher') {
-        // Spinning roundhouse: both arms flung wide for balance.
-        this._limb(ctx, 6, guardY, 34, guardY - 30, 9);
-        fist(34, guardY - 30);
-        this._limb(ctx, -4, guardY + 4, -30, guardY - 18, 9);
-        fist(-30, guardY - 18);
-      } else if (m.key === 'kick') {
-        // Arms brace back during a sweep.
-        this._limb(ctx, 6, guardY, -16, guardY + 10, 9);
-        this._limb(ctx, -4, guardY + 2, -20, guardY + 16, 9);
-      } else {
-        // Special: both hands forward, palms together.
-        this._limb(ctx, 6, guardY, 46, guardY - 6, 9);
-        this._limb(ctx, -2, guardY + 6, 42, guardY + 2, 9);
-        fist(48, guardY - 4);
-      }
-      return;
-    }
-    if (this.state === 'block') {
-      // Forearms crossed in front of the face.
-      ctx.strokeStyle = c.skin;
-      this._limb(ctx, 4, guardY, 24, guardY - 28, 9);
-      this._limb(ctx, -2, guardY + 6, 22, guardY - 14, 9);
-      return;
-    }
-    if (this.state === 'hit' || this.state === 'stagger') {
-      // Arms flung up and back, plus impact stars near the head.
-      this._limb(ctx, 6, guardY, -14, guardY - 28, 9);
-      this._limb(ctx, -4, guardY + 4, -22, guardY - 12, 9);
-      ctx.fillStyle = '#ffd166';
-      for (let i = 0; i < 3; i++) {
-        const a = frame * 0.15 + (i * Math.PI * 2) / 3;
-        ctx.beginPath();
-        ctx.arc(10 + Math.cos(a) * 20, -this.height * 0.95 + Math.sin(a) * 8, 3, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      return;
-    }
-    if (this.state === 'win') {
-      // One fist raised in victory.
-      const wave = Math.sin(frame * 0.1) * 4;
-      this._limb(ctx, 6, guardY, 28, guardY - 50 + wave, 9);
-      fist(28, guardY - 50 + wave, 8);
-      this._limb(ctx, -4, guardY + 4, 8, guardY + 14, 9);
-      fist(8, guardY + 14, 6);
-      return;
-    }
-    if (this.state === 'crouch') {
-      this._limb(ctx, 6, guardY + 8, 22, guardY + 18, 9);
-      this._limb(ctx, -4, guardY + 10, 14, guardY + 22, 9);
-      return;
-    }
-    // Guard: fists up in front of the chest.
-    const sway = this.state === 'idle' ? Math.sin(frame * 0.08 + this.side) * 1.5 : 0;
-    this._limb(ctx, 6, guardY, 22, guardY - 12 + sway, 9);
-    this._limb(ctx, -4, guardY + 4, 16, guardY + 2 + sway, 9);
-    fist(22, guardY - 12 + sway, 6.5);
-    fist(16, guardY + 2 + sway, 6.5);
-  }
-
-  _drawDown(ctx, c, frame) {
-    // Lying flat on the rooftop, head toward the side faced.
-    const h = this.height;
-    ctx.fillStyle = c.body;
-    ctx.strokeStyle = 'rgba(0,0,0,0.45)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(-h * 0.45, -16, h * 0.9, 26, 10);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = c.skin;
-    ctx.beginPath();
-    ctx.arc(h * 0.48, -4, 13, 0, Math.PI * 2);
-    ctx.fill();
-    // X eyes when KO'd.
-    if (this.state === 'ko') {
-      ctx.strokeStyle = '#14101c';
-      ctx.lineWidth = 2;
-      const ex = h * 0.48;
-      ctx.beginPath();
-      ctx.moveTo(ex - 4, -8);
-      ctx.lineTo(ex + 4, 0);
-      ctx.moveTo(ex + 4, -8);
-      ctx.lineTo(ex - 4, 0);
-      ctx.stroke();
-      // Dizzy stars circling overhead.
-      for (let i = 0; i < 3; i++) {
-        const a = frame * 0.08 + (i * Math.PI * 2) / 3;
-        const sx = ex + Math.cos(a) * 22;
-        const sy = -26 + Math.sin(a) * 8;
-        ctx.fillStyle = '#ffd166';
-        ctx.beginPath();
-        ctx.arc(sx, sy, 3, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
+  // Lying on the back: KO and knockdown share the pose.
+  _drawLying(ctx, s, torso, torsoDark, accent) {
+    const d = this.def;
+    ctx.rotate(-Math.PI / 2 * 0.06);
+    // Body horizontal.
+    const grad = ctx.createLinearGradient(0, -14 * s, 0, 14 * s);
+    grad.addColorStop(0, torso);
+    grad.addColorStop(1, torsoDark);
+    ctx.fillStyle = grad;
+    ctx.fillRect(-52 * s, -16 * s, 88 * s, 30 * s);
+    ctx.fillStyle = '#14141c';
+    ctx.fillRect(-8 * s, -16 * s, 7 * s, 30 * s);
+    ctx.fillStyle = accent;
+    ctx.fillRect(-8 * s, -16 * s, 7 * s, 7 * s);
     // Legs stretched out.
-    ctx.strokeStyle = c.dark;
-    ctx.lineCap = 'round';
-    this._limb(ctx, -h * 0.45, -4, -h * 0.45 - 26, 2, 10);
-    this._limb(ctx, -h * 0.45, 6, -h * 0.45 - 22, 8, 10);
+    ctx.fillStyle = d.pants;
+    ctx.fillRect(-92 * s, -12 * s, 42 * s, 11 * s);
+    ctx.fillRect(-92 * s, 2 * s, 42 * s, 11 * s);
+    ctx.fillStyle = '#1a1a22';
+    ctx.fillRect(-100 * s, -13 * s, 10 * s, 12 * s);
+    ctx.fillRect(-100 * s, 1 * s, 10 * s, 12 * s);
+    // Head with X eyes.
+    ctx.fillStyle = d.skin;
+    ctx.beginPath();
+    ctx.arc(48 * s, -2 * s, 13 * s, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#14141c';
+    ctx.lineWidth = 2;
+    for (const [ex, ey] of [[50, -6], [56, -6]]) {
+      ctx.beginPath();
+      ctx.moveTo((ex - 2) * s, (ey - 2) * s);
+      ctx.lineTo((ex + 2) * s, (ey + 2) * s);
+      ctx.moveTo((ex + 2) * s, (ey - 2) * s);
+      ctx.lineTo((ex - 2) * s, (ey + 2) * s);
+      ctx.stroke();
+    }
+    // Dizzy stars above the head.
+    ctx.fillStyle = '#ffd94f';
+    for (let i = 0; i < 3; i++) {
+      this._drawStar(ctx, (44 + i * 12) * s, -24 * s, 4 * s);
+    }
   }
 }

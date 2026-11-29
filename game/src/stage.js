@@ -1,521 +1,227 @@
-// stage.js — the procedural neon rooftop at dusk. Everything is drawn
-// from code: a gradient sky, a low sun, two skyline layers with lit
-// windows, the tiled rooftop floor with a neon edge, a glowing neon sign,
-// string lights, paper lanterns, and an AC unit with a vent.
-// Window placement uses a deterministic hash so the scene never flickers.
+// Rooftop Rumble — procedural rooftop backgrounds for the three arenas.
+// Dusk: orange sunset. Midnight: full moon and stars. Dawn: sunrise rain
+// on a wet roof. Windows and stars come from a seeded hash, so the scene
+// is identical every frame; only the rain moves with `frame`.
 
 import { GROUND_Y, VIEW_H, VIEW_W } from './config.js';
 
-/** Deterministic 0..1 hash of an integer, stable across frames. */
-function hash(n) {
-  const v = Math.sin(n * 127.1 + 311.7) * 43758.5453;
-  return v - Math.floor(v);
+// Deterministic 0..1 from an integer seed. Every window, star and
+// puddle is placed by this hash, so the scene is identical each frame
+// and only the rain streaks move with the frame counter.
+function rnd(seed) {
+  const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x);
 }
 
-function drawSkyline(ctx, baseY, color, litRatio, seedBase, winW, winH, gapX) {
-  ctx.fillStyle = color;
+function skyline(ctx, baseY, color, litRatio, seedBase, windowColor) {
   let x = -20;
   let i = 0;
   while (x < VIEW_W + 40) {
-    const w = 46 + hash(seedBase + i) * 70;
-    const h = 60 + hash(seedBase + i + 500) * 170;
+    const w = 50 + rnd(seedBase + i * 3) * 90;
+    const h = 90 + rnd(seedBase + i * 3 + 1) * 190;
+    ctx.fillStyle = color;
     ctx.fillRect(x, baseY - h, w, h);
-    // Antenna on some towers.
-    if (hash(seedBase + i + 900) > 0.72) {
-      ctx.fillRect(x + w / 2 - 1.5, baseY - h - 26, 3, 26);
-      ctx.fillStyle = '#ff5a5a';
-      ctx.beginPath();
-      ctx.arc(x + w / 2, baseY - h - 28, 3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = color;
-    }
-    // Lit windows.
-    const cols = Math.max(2, Math.floor(w / gapX));
-    const rows = Math.max(3, Math.floor(h / (winH + 12)));
+    // Lit windows in a loose grid.
+    const cols = Math.floor(w / 18);
+    const rows = Math.floor(h / 26);
     for (let c = 0; c < cols; c++) {
       for (let r = 0; r < rows; r++) {
-        if (hash(seedBase + i * 31 + c * 7 + r * 13) < litRatio) {
-          ctx.fillStyle = hash(seedBase + i + c + r) > 0.5 ? '#ffd166' : '#9be7ff';
-          ctx.fillRect(x + 8 + c * gapX, baseY - h + 10 + r * (winH + 12), winW, winH);
+        if (rnd(seedBase + i * 97 + c * 13 + r * 7) < litRatio) {
+          ctx.fillStyle = windowColor;
+          ctx.fillRect(x + 6 + c * 18, baseY - h + 10 + r * 26, 9, 12);
         }
       }
     }
-    ctx.fillStyle = color;
     x += w + 8;
     i++;
   }
 }
 
-/** Draw the arena for `stageId` ('dusk', 'midnight' or 'dawn'). The three
- * stages share the same floor line and walls — only sky, lights and
- * dressing differ, so gameplay is identical on any one. */
-export function drawStage(ctx, frame, stageId = 'dusk') {
-  if (stageId === 'midnight') return drawStageNight(ctx, frame);
-  if (stageId === 'dawn') return drawStageDawn(ctx, frame);
-  // --- Dusk sky -------------------------------------------------------
-  const sky = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
-  sky.addColorStop(0, '#1b1040');
-  sky.addColorStop(0.45, '#57204e');
-  sky.addColorStop(0.75, '#c65a3c');
-  sky.addColorStop(1, '#ff9a52');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, VIEW_W, GROUND_Y + 2);
+function neonSign(ctx, colorA, colorB) {
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.shadowColor = colorA;
+  ctx.shadowBlur = 18;
+  ctx.fillStyle = colorA;
+  ctx.font = 'bold 44px sans-serif';
+  ctx.fillText('ROOFTOP', 96, 170);
+  ctx.fillStyle = colorB;
+  ctx.fillText('RUMBLE', 96, 214);
+  ctx.restore();
+}
 
-  // --- Low sun with a soft halo ---------------------------------------
-  // A few early stars up high, where the sky is already dark.
-  ctx.fillStyle = '#ffffff';
-  for (let i = 0; i < 40; i++) {
-    const sx = hash(i + 1000) * VIEW_W;
-    const sy = hash(i + 2000) * 150;
-    ctx.globalAlpha = 0.25 + hash(i + 3000) * 0.55;
-    ctx.fillRect(sx, sy, 2, 2);
+function stringLights(ctx, y, color) {
+  ctx.strokeStyle = 'rgba(40,30,40,0.9)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, y - 46);
+  ctx.quadraticCurveTo(VIEW_W / 2, y + 26, VIEW_W, y - 46);
+  ctx.stroke();
+  for (let i = 0; i <= 24; i++) {
+    const t = i / 24;
+    const x = t * VIEW_W;
+    const yy = y - 46 + 2 * (1 - t) * t * 4 * 26 + 10;
+    ctx.fillStyle = i % 3 === 0 ? color : '#ffd94f';
+    ctx.beginPath();
+    ctx.arc(x, yy, 4, 0, Math.PI * 2);
+    ctx.fill();
   }
-  ctx.globalAlpha = 1;
-  const sunX = 980;
-  const sunY = 330;
-  const halo = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, 150);
-  halo.addColorStop(0, 'rgba(255, 214, 120, 0.85)');
-  halo.addColorStop(0.4, 'rgba(255, 150, 80, 0.35)');
-  halo.addColorStop(1, 'rgba(255, 150, 80, 0)');
-  ctx.fillStyle = halo;
-  ctx.fillRect(sunX - 150, sunY - 150, 300, 300);
+}
+
+function rooftopFloor(ctx, floorColor, tileColor, edgeColor) {
+  ctx.fillStyle = floorColor;
+  ctx.fillRect(0, GROUND_Y, VIEW_W, VIEW_H - GROUND_Y);
+  ctx.strokeStyle = tileColor;
+  ctx.lineWidth = 1;
+  for (let x = 0; x <= VIEW_W; x += 80) {
+    ctx.beginPath();
+    ctx.moveTo(x, GROUND_Y);
+    ctx.lineTo(x - 24, VIEW_H);
+    ctx.stroke();
+  }
+  for (let y = GROUND_Y + 28; y < VIEW_H; y += 30) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(VIEW_W, y);
+    ctx.stroke();
+  }
+  // Neon edge along the roof lip.
+  ctx.save();
+  ctx.shadowColor = edgeColor;
+  ctx.shadowBlur = 12;
+  ctx.fillStyle = edgeColor;
+  ctx.fillRect(0, GROUND_Y - 4, VIEW_W, 5);
+  ctx.restore();
+}
+
+function setDressing(ctx, palette) {
+  // Lantern on a pole at the left, AC box + vent at the right.
+  ctx.fillStyle = '#3a2f3a';
+  ctx.fillRect(58, 470, 6, 130);
+  ctx.fillStyle = palette.lantern;
+  ctx.beginPath();
+  ctx.arc(61, 462, 14, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#4a4a58';
+  ctx.fillRect(1150, 520, 90, 80);
+  ctx.fillStyle = '#33333f';
+  for (let i = 0; i < 4; i++) ctx.fillRect(1160, 532 + i * 16, 70, 6);
+  ctx.fillStyle = '#55555f';
+  ctx.fillRect(1060, 556, 60, 44);
+  ctx.fillStyle = '#2c2c34';
+  ctx.fillRect(1070, 566, 40, 24);
+}
+
+function drawDusk(ctx) {
+  const sky = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+  sky.addColorStop(0, '#2b1b4d');
+  sky.addColorStop(0.45, '#7a2d5e');
+  sky.addColorStop(0.8, '#e2603a');
+  sky.addColorStop(1, '#ffb347');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, VIEW_W, GROUND_Y);
+  // Low sun.
+  ctx.save();
+  ctx.shadowColor = '#ff9a3d';
+  ctx.shadowBlur = 60;
+  ctx.fillStyle = '#ffd27a';
+  ctx.beginPath();
+  ctx.arc(1010, 420, 52, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  skyline(ctx, GROUND_Y, '#3d2350', 0.22, 11, '#ffd27a');
+  skyline(ctx, GROUND_Y, '#241536', 0.3, 57, '#ffb347');
+  neonSign(ctx, '#ff7a2f', '#ff4fd8');
+  stringLights(ctx, 300, '#ff9a3d');
+  rooftopFloor(ctx, '#4b3a4d', 'rgba(255,255,255,0.08)', '#ff7a2f');
+  setDressing(ctx, { lantern: '#ffb347' });
+}
+
+function drawMidnight(ctx) {
+  const sky = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+  sky.addColorStop(0, '#050914');
+  sky.addColorStop(0.6, '#0e1e42');
+  sky.addColorStop(1, '#1d3a66');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, VIEW_W, GROUND_Y);
+  // Stars.
+  for (let i = 0; i < 90; i++) {
+    const x = rnd(i * 7 + 3) * VIEW_W;
+    const y = rnd(i * 7 + 9) * 380;
+    ctx.fillStyle = `rgba(255,255,255,${0.35 + rnd(i * 7 + 5) * 0.6})`;
+    ctx.fillRect(x, y, 2, 2);
+  }
+  // Full moon with craters.
+  ctx.save();
+  ctx.shadowColor = '#dfe9ff';
+  ctx.shadowBlur = 50;
+  ctx.fillStyle = '#eef3ff';
+  ctx.beginPath();
+  ctx.arc(1020, 150, 58, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = 'rgba(180,195,220,0.5)';
+  for (const [cx, cy, r] of [[1000, 130, 10], [1042, 168, 13], [1012, 178, 7]]) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  skyline(ctx, GROUND_Y, '#0d1730', 0.4, 23, '#cfe6ff');
+  skyline(ctx, GROUND_Y, '#070d1d', 0.5, 71, '#9fd8ff');
+  neonSign(ctx, '#4fd2ff', '#ff4fd8');
+  stringLights(ctx, 300, '#4fd2ff');
+  rooftopFloor(ctx, '#2c3040', 'rgba(255,255,255,0.06)', '#4fd2ff');
+  setDressing(ctx, { lantern: '#9fd8ff' });
+}
+
+function drawDawn(ctx, frame) {
+  const sky = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+  sky.addColorStop(0, '#3d2b63');
+  sky.addColorStop(0.45, '#a34d7e');
+  sky.addColorStop(0.75, '#e07a5f');
+  sky.addColorStop(1, '#ffcf6e');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, VIEW_W, GROUND_Y);
+  // Low sunrise at the left.
+  ctx.save();
+  ctx.shadowColor = '#ffcf6e';
+  ctx.shadowBlur = 55;
   ctx.fillStyle = '#ffe9a8';
   ctx.beginPath();
-  ctx.arc(sunX, sunY, 52, 0, Math.PI * 2);
+  ctx.arc(210, 470, 46, 0, Math.PI * 2);
   ctx.fill();
-
-  // --- Skylines ---------------------------------------------------------
-  drawSkyline(ctx, GROUND_Y, '#3a2358', 0.22, 11, 7, 9, 16);
-  drawSkyline(ctx, GROUND_Y, '#241640', 0.34, 77, 8, 10, 18);
-
-  // --- Rooftop floor ----------------------------------------------------
-  const floor = ctx.createLinearGradient(0, GROUND_Y, 0, VIEW_H);
-  floor.addColorStop(0, '#4a4458');
-  floor.addColorStop(0.25, '#37324a');
-  floor.addColorStop(1, '#211d2e');
-  ctx.fillStyle = floor;
-  ctx.fillRect(0, GROUND_Y, VIEW_W, VIEW_H - GROUND_Y);
-  // Tile seams.
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
-  ctx.lineWidth = 2;
-  for (let x = 0; x <= VIEW_W; x += 80) {
-    ctx.beginPath();
-    ctx.moveTo(x, GROUND_Y);
-    ctx.lineTo(x - 24, VIEW_H);
-    ctx.stroke();
-  }
-  for (let y = GROUND_Y + 26; y < VIEW_H; y += 30) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(VIEW_W, y);
-    ctx.stroke();
-  }
-  // Neon edge along the roof lip, gently pulsing.
-  const pulse = 0.65 + 0.35 * Math.sin(frame * 0.05);
-  ctx.save();
-  ctx.shadowColor = '#ff2e88';
-  ctx.shadowBlur = 18 * pulse;
-  ctx.strokeStyle = '#ff5da2';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(0, GROUND_Y + 1);
-  ctx.lineTo(VIEW_W, GROUND_Y + 1);
-  ctx.stroke();
   ctx.restore();
-
-  // --- Neon sign: ROOFTOP RUMBLE ---------------------------------------
-  ctx.save();
-  ctx.textAlign = 'left';
-  ctx.shadowColor = '#ff2e88';
-  ctx.shadowBlur = 22;
-  ctx.fillStyle = '#ffd7ec';
-  ctx.font = '900 44px system-ui, sans-serif';
-  ctx.fillText('ROOFTOP', 96, 170);
-  ctx.shadowColor = '#37c8ff';
-  ctx.fillStyle = '#d9f6ff';
-  ctx.fillText('RUMBLE', 96, 204);
-  ctx.restore();
-
-  // --- String lights across the top -------------------------------------
-  ctx.save();
-  ctx.strokeStyle = 'rgba(30, 20, 40, 0.9)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(60, 96);
-  ctx.quadraticCurveTo(640, 170, 1220, 96);
-  ctx.stroke();
-  for (let i = 0; i <= 24; i++) {
-    const t = i / 24;
-    const x = 60 + (1220 - 60) * t;
-    const y = 96 + Math.sin(t * Math.PI) * 44 + 8;
-    const warm = hash(i + 3) > 0.4;
-    ctx.shadowColor = warm ? '#ffd166' : '#9be7ff';
-    ctx.shadowBlur = 10;
-    ctx.fillStyle = warm ? '#ffd166' : '#9be7ff';
+  skyline(ctx, GROUND_Y, '#5a3a5e', 0.18, 31, '#ffe9a8');
+  skyline(ctx, GROUND_Y, '#3a2440', 0.24, 83, '#ffd27a');
+  neonSign(ctx, '#ffcf6e', '#ff7a9e');
+  stringLights(ctx, 300, '#ffcf6e');
+  rooftopFloor(ctx, '#41344a', 'rgba(255,255,255,0.07)', '#ffcf6e');
+  // Wet floor: puddle glints.
+  for (let i = 0; i < 12; i++) {
+    const x = 60 + rnd(i * 11 + 2) * 1160;
+    const y = GROUND_Y + 18 + rnd(i * 11 + 6) * 84;
+    ctx.fillStyle = 'rgba(255,230,160,0.16)';
     ctx.beginPath();
-    ctx.arc(x, y, 4, 0, Math.PI * 2);
+    ctx.ellipse(x, y, 34 + rnd(i * 11 + 8) * 30, 5, 0, 0, Math.PI * 2);
     ctx.fill();
   }
-  ctx.restore();
-
-  // --- Paper lanterns ----------------------------------------------------
-  drawLantern(ctx, 150, 300, '#ff6b5e', frame);
-  drawLantern(ctx, 1120, 290, '#ffb347', frame + 20);
-
-  // --- AC box + vent (set dressing on the right) -------------------------
-  ctx.fillStyle = '#5a5470';
-  ctx.fillRect(1150, GROUND_Y - 64, 92, 64);
-  ctx.fillStyle = '#453f5c';
-  ctx.fillRect(1150, GROUND_Y - 64, 92, 10);
-  ctx.strokeStyle = '#2c2740';
-  ctx.lineWidth = 2;
-  for (let i = 0; i < 4; i++) {
-    ctx.beginPath();
-    ctx.moveTo(1158, GROUND_Y - 50 + i * 12);
-    ctx.lineTo(1234, GROUND_Y - 50 + i * 12);
-    ctx.stroke();
-  }
-  // Vent pipe on the left.
-  ctx.fillStyle = '#4a4458';
-  ctx.fillRect(36, GROUND_Y - 46, 54, 46);
-  ctx.fillStyle = '#37324a';
-  ctx.fillRect(36, GROUND_Y - 46, 54, 8);
-}
-
-/** The same rooftop after dark: deep-blue night sky, a full moon, more
- * stars, and a skyline full of lit windows. Same floor, same walls. */
-function drawStageNight(ctx, frame) {
-  // --- Night sky --------------------------------------------------------
-  const sky = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
-  sky.addColorStop(0, '#04040f');
-  sky.addColorStop(0.5, '#0a1030');
-  sky.addColorStop(1, '#123a5e');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, VIEW_W, GROUND_Y + 2);
-
-  // Stars: more of them, brighter than at dusk.
-  ctx.fillStyle = '#ffffff';
-  for (let i = 0; i < 90; i++) {
-    const sx = hash(i + 5000) * VIEW_W;
-    const sy = hash(i + 6000) * 260;
-    ctx.globalAlpha = 0.3 + hash(i + 7000) * 0.7;
-    ctx.fillRect(sx, sy, 2, 2);
-  }
-  ctx.globalAlpha = 1;
-
-  // --- Full moon with a cool halo ----------------------------------------
-  const moonX = 1020;
-  const moonY = 190;
-  const halo = ctx.createRadialGradient(moonX, moonY, 10, moonX, moonY, 160);
-  halo.addColorStop(0, 'rgba(210, 225, 255, 0.7)');
-  halo.addColorStop(0.4, 'rgba(140, 170, 255, 0.25)');
-  halo.addColorStop(1, 'rgba(140, 170, 255, 0)');
-  ctx.fillStyle = halo;
-  ctx.fillRect(moonX - 160, moonY - 160, 320, 320);
-  ctx.fillStyle = '#eef2ff';
-  ctx.beginPath();
-  ctx.arc(moonX, moonY, 46, 0, Math.PI * 2);
-  ctx.fill();
-  // Craters.
-  ctx.fillStyle = 'rgba(160, 175, 215, 0.55)';
-  ctx.beginPath();
-  ctx.arc(moonX - 14, moonY - 8, 8, 0, Math.PI * 2);
-  ctx.arc(moonX + 12, moonY + 12, 6, 0, Math.PI * 2);
-  ctx.arc(moonX + 16, moonY - 18, 5, 0, Math.PI * 2);
-  ctx.fill();
-
-  // --- Skylines: the city is wide awake ----------------------------------
-  drawSkyline(ctx, GROUND_Y, '#1a1440', 0.5, 211, 7, 9, 16);
-  drawSkyline(ctx, GROUND_Y, '#0d0a26', 0.62, 277, 8, 10, 18);
-
-  // --- Rooftop floor (darker at night) ------------------------------------
-  const floor = ctx.createLinearGradient(0, GROUND_Y, 0, VIEW_H);
-  floor.addColorStop(0, '#2e2842');
-  floor.addColorStop(0.25, '#241d33');
-  floor.addColorStop(1, '#171226');
-  ctx.fillStyle = floor;
-  ctx.fillRect(0, GROUND_Y, VIEW_W, VIEW_H - GROUND_Y);
-  // Tile seams.
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.4)';
-  ctx.lineWidth = 2;
-  for (let x = 0; x <= VIEW_W; x += 80) {
-    ctx.beginPath();
-    ctx.moveTo(x, GROUND_Y);
-    ctx.lineTo(x - 24, VIEW_H);
-    ctx.stroke();
-  }
-  for (let y = GROUND_Y + 26; y < VIEW_H; y += 30) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(VIEW_W, y);
-    ctx.stroke();
-  }
-  // Neon edge along the roof lip, cyan at night, gently pulsing.
-  const pulse = 0.65 + 0.35 * Math.sin(frame * 0.05);
-  ctx.save();
-  ctx.shadowColor = '#37c8ff';
-  ctx.shadowBlur = 18 * pulse;
-  ctx.strokeStyle = '#7de3ff';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(0, GROUND_Y + 1);
-  ctx.lineTo(VIEW_W, GROUND_Y + 1);
-  ctx.stroke();
-  ctx.restore();
-
-  // --- Neon sign: ROOFTOP RUMBLE, cyan + magenta at night -----------------
-  ctx.save();
-  ctx.textAlign = 'left';
-  ctx.shadowColor = '#37c8ff';
-  ctx.shadowBlur = 22;
-  ctx.fillStyle = '#d9f6ff';
-  ctx.font = '900 44px system-ui, sans-serif';
-  ctx.fillText('ROOFTOP', 96, 170);
-  ctx.shadowColor = '#ff2e88';
-  ctx.fillStyle = '#ffd7ec';
-  ctx.fillText('RUMBLE', 96, 204);
-  ctx.restore();
-
-  // --- String lights across the top -------------------------------------
-  ctx.save();
-  ctx.strokeStyle = 'rgba(10, 8, 24, 0.9)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(60, 96);
-  ctx.quadraticCurveTo(640, 170, 1220, 96);
-  ctx.stroke();
-  for (let i = 0; i <= 24; i++) {
-    const t = i / 24;
-    const x = 60 + (1220 - 60) * t;
-    const y = 96 + Math.sin(t * Math.PI) * 44 + 8;
-    const warm = hash(i + 3) > 0.4;
-    ctx.shadowColor = warm ? '#ffd166' : '#9be7ff';
-    ctx.shadowBlur = 10;
-    ctx.fillStyle = warm ? '#ffd166' : '#9be7ff';
-    ctx.beginPath();
-    ctx.arc(x, y, 4, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-
-  // --- Paper lanterns ----------------------------------------------------
-  drawLantern(ctx, 150, 300, '#ff6b5e', frame);
-  drawLantern(ctx, 1120, 290, '#ffb347', frame + 20);
-
-  // --- AC box + vent (set dressing on the right) -------------------------
-  ctx.fillStyle = '#3a3450';
-  ctx.fillRect(1150, GROUND_Y - 64, 92, 64);
-  ctx.fillStyle = '#2c2740';
-  ctx.fillRect(1150, GROUND_Y - 64, 92, 10);
-  ctx.strokeStyle = '#1c1830';
-  ctx.lineWidth = 2;
-  for (let i = 0; i < 4; i++) {
-    ctx.beginPath();
-    ctx.moveTo(1158, GROUND_Y - 50 + i * 12);
-    ctx.lineTo(1234, GROUND_Y - 50 + i * 12);
-    ctx.stroke();
-  }
-  // Vent pipe on the left.
-  ctx.fillStyle = '#332c48';
-  ctx.fillRect(36, GROUND_Y - 46, 54, 46);
-  ctx.fillStyle = '#241d33';
-  ctx.fillRect(36, GROUND_Y - 46, 54, 8);
-}
-
-/** The same rooftop at dawn in the rain: a violet-to-gold sky, the sun
- * rising low over the skyline, diagonal rain streaks, and a wet floor
- * with puddle glints. Same floor, same walls — visual variety only. */
-function drawStageDawn(ctx, frame) {
-  // --- Dawn sky: violet above, rose in the middle, pale gold at the horizon.
-  const sky = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
-  sky.addColorStop(0, '#241448');
-  sky.addColorStop(0.45, '#7a3a6e');
-  sky.addColorStop(0.78, '#e08a7a');
-  sky.addColorStop(1, '#ffd9a0');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, VIEW_W, GROUND_Y + 2);
-
-  // Fading stars, only a few left as the sky brightens.
-  ctx.fillStyle = '#ffffff';
-  for (let i = 0; i < 22; i++) {
-    const sx = hash(i + 8000) * VIEW_W;
-    const sy = hash(i + 9000) * 140;
-    ctx.globalAlpha = 0.15 + hash(i + 9500) * 0.3;
-    ctx.fillRect(sx, sy, 2, 2);
-  }
-  ctx.globalAlpha = 1;
-
-  // --- Rising sun, low on the left, with a warm halo -----------------------
-  const sunX = 300;
-  const sunY = 430;
-  const halo = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, 170);
-  halo.addColorStop(0, 'rgba(255, 220, 150, 0.9)');
-  halo.addColorStop(0.4, 'rgba(255, 170, 110, 0.35)');
-  halo.addColorStop(1, 'rgba(255, 170, 110, 0)');
-  ctx.fillStyle = halo;
-  ctx.fillRect(sunX - 170, sunY - 170, 340, 340);
-  ctx.fillStyle = '#ffedbe';
-  ctx.beginPath();
-  ctx.arc(sunX, sunY, 46, 0, Math.PI * 2);
-  ctx.fill();
-
-  // --- Skylines: mauve towers, a few warm windows still lit ----------------
-  drawSkyline(ctx, GROUND_Y, '#4a2a55', 0.3, 311, 7, 9, 16);
-  drawSkyline(ctx, GROUND_Y, '#2e1a3d', 0.4, 377, 8, 10, 18);
-
-  // --- Wet rooftop floor ----------------------------------------------------
-  const floor = ctx.createLinearGradient(0, GROUND_Y, 0, VIEW_H);
-  floor.addColorStop(0, '#3d3350');
-  floor.addColorStop(0.25, '#2e2742');
-  floor.addColorStop(1, '#1c1626');
-  ctx.fillStyle = floor;
-  ctx.fillRect(0, GROUND_Y, VIEW_W, VIEW_H - GROUND_Y);
-  // Tile seams, softer under the rain.
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.3)';
-  ctx.lineWidth = 2;
-  for (let x = 0; x <= VIEW_W; x += 80) {
-    ctx.beginPath();
-    ctx.moveTo(x, GROUND_Y);
-    ctx.lineTo(x - 24, VIEW_H);
-    ctx.stroke();
-  }
-  for (let y = GROUND_Y + 26; y < VIEW_H; y += 30) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(VIEW_W, y);
-    ctx.stroke();
-  }
-  // Puddle glints: pale ellipses catching the dawn light.
-  ctx.fillStyle = 'rgba(255, 214, 150, 0.14)';
-  for (let i = 0; i < 6; i++) {
-    const px = 120 + hash(i + 400) * 1040;
-    const py = GROUND_Y + 34 + hash(i + 500) * 96;
-    ctx.beginPath();
-    ctx.ellipse(px, py, 56 + hash(i + 600) * 60, 7, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  // Neon edge along the roof lip, warm gold at dawn, gently pulsing.
-  const pulse = 0.65 + 0.35 * Math.sin(frame * 0.05);
-  ctx.save();
-  ctx.shadowColor = '#ffb347';
-  ctx.shadowBlur = 18 * pulse;
-  ctx.strokeStyle = '#ffd166';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(0, GROUND_Y + 1);
-  ctx.lineTo(VIEW_W, GROUND_Y + 1);
-  ctx.stroke();
-  ctx.restore();
-
-  // --- Neon sign: ROOFTOP RUMBLE, gold + rose at dawn ----------------------
-  ctx.save();
-  ctx.textAlign = 'left';
-  ctx.shadowColor = '#ffb347';
-  ctx.shadowBlur = 22;
-  ctx.fillStyle = '#ffedbe';
-  ctx.font = '900 44px system-ui, sans-serif';
-  ctx.fillText('ROOFTOP', 96, 170);
-  ctx.shadowColor = '#ff5e78';
-  ctx.fillStyle = '#ffd7ec';
-  ctx.fillText('RUMBLE', 96, 204);
-  ctx.restore();
-
-  // --- String lights across the top (dimmer in the morning light) -----------
-  ctx.save();
-  ctx.globalAlpha = 0.85;
-  ctx.strokeStyle = 'rgba(30, 20, 40, 0.9)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(60, 96);
-  ctx.quadraticCurveTo(640, 170, 1220, 96);
-  ctx.stroke();
-  for (let i = 0; i <= 24; i++) {
-    const t = i / 24;
-    const x = 60 + (1220 - 60) * t;
-    const y = 96 + Math.sin(t * Math.PI) * 44 + 8;
-    const warm = hash(i + 3) > 0.4;
-    ctx.shadowColor = warm ? '#ffd166' : '#9be7ff';
-    ctx.shadowBlur = 10;
-    ctx.fillStyle = warm ? '#ffd166' : '#9be7ff';
-    ctx.beginPath();
-    ctx.arc(x, y, 4, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-
-  // --- Paper lanterns --------------------------------------------------------
-  drawLantern(ctx, 150, 300, '#ff6b5e', frame);
-  drawLantern(ctx, 1120, 290, '#ffb347', frame + 20);
-
-  // --- AC box + vent (set dressing on the right) -----------------------------
-  ctx.fillStyle = '#4a405e';
-  ctx.fillRect(1150, GROUND_Y - 64, 92, 64);
-  ctx.fillStyle = '#382f4c';
-  ctx.fillRect(1150, GROUND_Y - 64, 92, 10);
-  ctx.strokeStyle = '#241d33';
-  ctx.lineWidth = 2;
-  for (let i = 0; i < 4; i++) {
-    ctx.beginPath();
-    ctx.moveTo(1158, GROUND_Y - 50 + i * 12);
-    ctx.lineTo(1234, GROUND_Y - 50 + i * 12);
-    ctx.stroke();
-  }
-  // Vent pipe on the left.
-  ctx.fillStyle = '#3d3350';
-  ctx.fillRect(36, GROUND_Y - 46, 54, 46);
-  ctx.fillStyle = '#2e2742';
-  ctx.fillRect(36, GROUND_Y - 46, 54, 8);
-
-  // --- Rain: diagonal streaks falling across the whole scene -----------------
-  // Positions are hash-based and scrolled by the frame counter, so the rain
-  // moves without ever flickering or repeating visibly.
-  ctx.save();
-  ctx.strokeStyle = 'rgba(188, 216, 255, 0.35)';
-  ctx.lineWidth = 2;
-  ctx.lineCap = 'round';
+  setDressing(ctx, { lantern: '#ffcf6e' });
+  // Rain: 70 diagonal streaks drifting with the frame counter.
+  ctx.strokeStyle = 'rgba(220,230,255,0.4)';
+  ctx.lineWidth = 1.5;
   for (let i = 0; i < 70; i++) {
-    const rx = (((hash(i + 100) * VIEW_W - frame * 2) % VIEW_W) + VIEW_W) % VIEW_W;
-    const ry = (hash(i + 200) * VIEW_H + frame * 14) % VIEW_H;
+    const speed = 9 + rnd(i * 5 + 1) * 6;
+    const x = (rnd(i * 5 + 3) * (VIEW_W + 200) + frame * speed * 0.55) % (VIEW_W + 200) - 100;
+    const y = (rnd(i * 5 + 7) * VIEW_H + frame * speed) % VIEW_H;
     ctx.beginPath();
-    ctx.moveTo(rx, ry);
-    ctx.lineTo(rx - 5, ry + 16);
+    ctx.moveTo(x, y);
+    ctx.lineTo(x - 7, y + 16);
     ctx.stroke();
   }
-  // Rain ripples where drops hit the wet floor.
-  ctx.strokeStyle = 'rgba(188, 216, 255, 0.22)';
-  for (let i = 0; i < 10; i++) {
-    const px = (hash(i + 700) * VIEW_W + frame * 3) % VIEW_W;
-    const py = GROUND_Y + 20 + hash(i + 800) * 120;
-    const r = 4 + ((frame * 0.5 + i * 7) % 10);
-    ctx.beginPath();
-    ctx.ellipse(px, py, r, r * 0.35, 0, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  ctx.restore();
 }
 
-function drawLantern(ctx, x, y, color, frame) {
-  const sway = Math.sin(frame * 0.03 + x) * 3;
-  ctx.save();
-  ctx.translate(x + sway, y);
-  ctx.strokeStyle = '#1c1428';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(0, -64);
-  ctx.lineTo(0, -26);
-  ctx.stroke();
-  ctx.shadowColor = color;
-  ctx.shadowBlur = 24;
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.ellipse(0, 0, 17, 24, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-  ctx.beginPath();
-  ctx.ellipse(-5, -8, 5, 10, 0.2, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#ffd166';
-  ctx.fillRect(-8, 24, 16, 5);
-  ctx.restore();
+export function drawStage(ctx, frame, stageId) {
+  if (stageId === 'midnight') drawMidnight(ctx);
+  else if (stageId === 'dawn') drawDawn(ctx, frame);
+  else drawDusk(ctx);
 }

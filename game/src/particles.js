@@ -1,128 +1,82 @@
-// particles.js — hit sparks, landing dust, shockwave rings and floating
-// damage numbers. Pure canvas drawing, no assets.
+// Rooftop Rumble — hit sparks, dust, shockwave rings and floating
+// damage numbers. All particles are plain objects in one system;
+// each kind updates and fades by its remaining life.
 
 export class Particles {
   constructor() {
-    this.sparks = [];
-    this.dust = [];
-    this.rings = [];
-    this.floats = [];
+    this.list = [];
   }
 
-  /** A burst of fast lines at a hit point. */
-  spawnHit(x, y, color, count = 12) {
-    for (let i = 0; i < count; i++) {
+  spawnHit(x, y, dir, color = '#ffd94f') {
+    for (let i = 0; i < 10; i++) {
       const a = Math.random() * Math.PI * 2;
-      const speed = 2 + Math.random() * 6;
-      this.sparks.push({
-        x, y,
-        vx: Math.cos(a) * speed,
-        vy: Math.sin(a) * speed - 1,
-        life: 10 + Math.floor(Math.random() * 8),
-        maxLife: 18,
-        color,
+      const sp = 2 + Math.random() * 5;
+      this.list.push({
+        kind: 'spark', x, y,
+        vx: Math.cos(a) * sp + dir * 2, vy: Math.sin(a) * sp - 1.5,
+        life: 14 + Math.random() * 8, max: 22, color, size: 2 + Math.random() * 3,
+      });
+    }
+    this.list.push({ kind: 'ring', x, y, r: 6, life: 12, max: 12, color });
+  }
+
+  spawnDust(x, y) {
+    for (let i = 0; i < 5; i++) {
+      this.list.push({
+        kind: 'dust', x: x + (Math.random() - 0.5) * 30, y: y - Math.random() * 4,
+        vx: (Math.random() - 0.5) * 1.6, vy: -0.4 - Math.random() * 0.8,
+        life: 18 + Math.random() * 10, max: 28, color: '#b8a894', size: 3 + Math.random() * 4,
       });
     }
   }
 
-  /** Soft dust puff where feet land or a fighter slides. */
-  spawnDust(x, y, count = 6) {
-    for (let i = 0; i < count; i++) {
-      this.dust.push({
-        x: x + (Math.random() - 0.5) * 24,
-        y: y - Math.random() * 6,
-        vx: (Math.random() - 0.5) * 1.6,
-        vy: -0.4 - Math.random() * 0.8,
-        r: 3 + Math.random() * 5,
-        life: 18 + Math.floor(Math.random() * 10),
-        maxLife: 28,
-      });
-    }
+  spawnRing(x, y, color = '#4fd2ff') {
+    this.list.push({ kind: 'ring', x, y, r: 8, life: 16, max: 16, color });
   }
 
-  /** An expanding ring, used for specials and KOs. */
-  spawnRing(x, y, color) {
-    this.rings.push({ x, y, r: 6, vr: 5.5, life: 16, maxLife: 16, color });
-  }
-
-  /** A damage number that floats up and fades. */
-  spawnFloat(x, y, text, color) {
-    this.floats.push({ x, y, text, color, life: 34, maxLife: 34 });
-  }
-
-  /** Drop every live particle (round reset, staged shots). */
-  clear() {
-    this.sparks = [];
-    this.dust = [];
-    this.rings = [];
-    this.floats = [];
+  spawnNumber(x, y, text, color = '#ffffff') {
+    this.list.push({ kind: 'text', x, y, vy: -1.4, life: 34, max: 34, text, color });
   }
 
   update() {
-    for (const s of this.sparks) {
-      s.x += s.vx;
-      s.y += s.vy;
-      s.vy += 0.25;
-      s.life--;
+    for (const p of this.list) {
+      p.life--;
+      if (p.kind === 'spark') { p.x += p.vx; p.y += p.vy; p.vy += 0.25; }
+      else if (p.kind === 'dust') { p.x += p.vx; p.y += p.vy; }
+      else if (p.kind === 'ring') { p.r += 3.2; }
+      else if (p.kind === 'text') { p.y += p.vy; }
     }
-    this.sparks = this.sparks.filter((s) => s.life > 0);
-    for (const d of this.dust) {
-      d.x += d.vx;
-      d.y += d.vy;
-      d.r += 0.35;
-      d.life--;
-    }
-    this.dust = this.dust.filter((d) => d.life > 0);
-    for (const r of this.rings) {
-      r.r += r.vr;
-      r.vr *= 0.92;
-      r.life--;
-    }
-    this.rings = this.rings.filter((r) => r.life > 0);
-    for (const f of this.floats) {
-      f.y -= 1.4;
-      f.life--;
-    }
-    this.floats = this.floats.filter((f) => f.life > 0);
+    this.list = this.list.filter((p) => p.life > 0);
   }
 
   draw(ctx) {
-    for (const d of this.dust) {
-      const a = (d.life / d.maxLife) * 0.35;
-      ctx.fillStyle = `rgba(210, 200, 190, ${a})`;
-      ctx.beginPath();
-      ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
-      ctx.fill();
+    for (const p of this.list) {
+      const a = Math.max(0, p.life / p.max);
+      if (p.kind === 'spark') {
+        ctx.globalAlpha = a;
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+      } else if (p.kind === 'dust') {
+        ctx.globalAlpha = a * 0.5;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.kind === 'ring') {
+        ctx.globalAlpha = a;
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (p.kind === 'text') {
+        ctx.globalAlpha = Math.min(1, a * 1.5);
+        ctx.fillStyle = p.color;
+        ctx.font = 'bold 22px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(p.text, p.x, p.y);
+      }
     }
-    for (const r of this.rings) {
-      const a = r.life / r.maxLife;
-      ctx.strokeStyle = r.color;
-      ctx.globalAlpha = a * 0.9;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.globalAlpha = 1;
-    }
-    for (const s of this.sparks) {
-      const a = Math.max(0, s.life / s.maxLife);
-      ctx.strokeStyle = s.color;
-      ctx.globalAlpha = a;
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.moveTo(s.x, s.y);
-      ctx.lineTo(s.x - s.vx * 1.6, s.y - s.vy * 1.6);
-      ctx.stroke();
-      ctx.globalAlpha = 1;
-    }
-    ctx.textAlign = 'center';
-    for (const f of this.floats) {
-      const a = Math.min(1, f.life / (f.maxLife * 0.6));
-      ctx.globalAlpha = a;
-      ctx.font = '900 26px system-ui, sans-serif';
-      ctx.fillStyle = f.color;
-      ctx.fillText(f.text, f.x, f.y);
-      ctx.globalAlpha = 1;
-    }
+    ctx.globalAlpha = 1;
   }
 }

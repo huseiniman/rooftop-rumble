@@ -1,197 +1,132 @@
-// input.js — keyboard state with per-step edge detection, plus standard
-// Gamepad API support (pad 0 = player 1, pad 1 = player 2; keyboard stays
-// as fallback and always works alongside a pad).
-// Held keys are read every step; a key pressed between steps is remembered
-// in `justPressed` until the game consumes it at the end of the step, so
-// quick taps are never lost even when several steps run in one frame.
-//
-import { PAD_AXIS_DEADZONE, PAD_AXIS_VERTICAL } from './config.js';
+// Rooftop Rumble — keyboard + gamepad input with edge detection.
+// Pad 0 drives player 1, pad 1 drives player 2; keyboard always works
+// as a fallback. Blocking is holding away from the opponent.
 
-// Gamepad mapping (standard mapping): left stick / d-pad moves, X/A (0)
-// light, B/O (1) heavy, X/□ (2) kick, Y/△ (3) special, LB/RB/LT/RT
-// (4-7) block, Start (9) or A (0) confirms in menus.
+import { GAMEPAD_DEADZONE } from './config.js';
 
-const P1_KEYS = {
+// P1 keys / P2 keys.
+const P1 = {
   left: 'KeyA', right: 'KeyD', up: 'KeyW', down: 'KeyS',
   light: 'KeyF', heavy: 'KeyG', kick: 'KeyH', special: 'KeyJ',
 };
-
-const P2_KEYS = {
+const P2 = {
   left: 'ArrowLeft', right: 'ArrowRight', up: 'ArrowUp', down: 'ArrowDown',
   light: 'Comma', heavy: 'Period', kick: 'Slash', special: 'ShiftRight',
 };
 
-// Standard-mapping button indices.
-const PAD = {
-  light: 0, heavy: 1, kick: 2, special: 3,
-  block: [4, 5, 6, 7],
-  dpadUp: 12, dpadDown: 13, dpadLeft: 14, dpadRight: 15,
-  start: 9,
-  back: 8, // Back / Select: cycles the stage on the select screen.
-};
+// Gamepad buttons: 0 light, 1 heavy, 2 kick, 3 special, 4-7 block,
+// 8 stage cycle (Back), 9 confirm (Start). Axes 0 = stick X, 14/15 = d-pad.
+const PAD = { light: 0, heavy: 1, kick: 2, special: 3, block: [4, 5, 6, 7], stage: 8, confirm: 9 };
 
 export class Input {
   constructor() {
-    this.held = new Set();
-    this.justPressed = new Set();
-    // Per-pad state: held button indices, edges this step, stick axes.
-    this._padHeld = [new Set(), new Set()];
-    this._padEdge = [new Set(), new Set()];
-    this._padAxes = [[0, 0], [0, 0]];
-    this._padSeen = [false, false];
-    this._onKeyDown = (e) => {
-      // Let the browser keep its own shortcuts alone; game keys never scroll.
-      if (this._isGameKey(e.code)) e.preventDefault();
-      if (!e.repeat) {
-        this.held.add(e.code);
-        this.justPressed.add(e.code);
-      }
-    };
-    this._onKeyUp = (e) => {
-      this.held.delete(e.code);
-    };
-    this._onBlur = () => {
-      this.held.clear();
-    };
-    window.addEventListener('keydown', this._onKeyDown);
-    window.addEventListener('keyup', this._onKeyUp);
-    window.addEventListener('blur', this._onBlur);
+    this.keys = new Set();
+    this.edges = new Set();
+    this.padPrev = [new Array(17).fill(false), new Array(17).fill(false)];
+    this.padStageEdge = [false, false];
+    this.padConfirmEdge = [false, false];
+    window.addEventListener('keydown', (e) => {
+      if (!this.keys.has(e.code)) this.edges.add(e.code);
+      this.keys.add(e.code);
+      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
+    });
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    window.addEventListener('blur', () => this.keys.clear());
   }
 
-  _isGameKey(code) {
-    return (
-      code.startsWith('Key') || code.startsWith('Arrow') || code.startsWith('Digit') ||
-      ['Comma', 'Period', 'Slash', 'ShiftRight', 'ShiftLeft', 'Escape', 'Space', 'Enter'].includes(code)
-    );
+  isDown(code) {
+    return this.keys.has(code);
   }
 
-  isHeld(code) {
-    return this.held.has(code);
+  justPressed(code) {
+    return this.edges.has(code);
   }
 
-  /** True only on the step right after the key went down. */
-  wasPressed(code) {
-    return this.justPressed.has(code);
-  }
-
-  /** True when any game key went down since the last step. */
-  anyPressed() {
-    return this.justPressed.size > 0;
-  }
-
-  /** Call once after each simulation step so edges fire exactly once. */
-  endStep() {
-    this.justPressed.clear();
-    this._padEdge[0].clear();
-    this._padEdge[1].clear();
+  // Call once per game step so edges fire exactly once.
+  endFrame() {
+    this.edges.clear();
+    this.padStageEdge = [false, false];
+    this.padConfirmEdge = [false, false];
   }
 
   // --- gamepads -----------------------------------------------------------
-
-  /** Poll both pads; safe when no pad is connected or the API is absent. */
-  _pollGamepads() {
+  _pads() {
     try {
-      if (typeof navigator === 'undefined' || !navigator.getGamepads) return;
+      if (typeof navigator === 'undefined' || !navigator.getGamepads) return [null, null];
       const pads = navigator.getGamepads();
-      for (let i = 0; i < 2; i++) {
-        const pad = pads && pads[i];
-        if (!pad || !pad.connected) {
-          this._padHeld[i].clear();
-          this._padAxes[i] = [0, 0];
-          this._padSeen[i] = false;
-          continue;
-        }
-        this._padSeen[i] = true;
-        const prev = this._padHeld[i];
-        const now = new Set();
-        const buttons = pad.buttons || [];
-        for (let b = 0; b < buttons.length; b++) {
-          if (buttons[b] && buttons[b].pressed) now.add(b);
-        }
-        for (const b of now) {
-          if (!prev.has(b)) this._padEdge[i].add(b);
-        }
-        this._padHeld[i] = now;
-        const axes = pad.axes || [];
-        this._padAxes[i] = [axes[0] || 0, axes[1] || 0];
-      }
-    } catch { /* a pad hiccup must never break the game */ }
+      return [pads?.[0] ?? null, pads?.[1] ?? null];
+    } catch {
+      return [null, null];
+    }
   }
 
-  /** True while pad `i` holds button `b`. */
-  _padHeldButton(i, b) {
-    return this._padHeld[i].has(b);
+  _padButton(pad, i) {
+    return !!(pad && pad.buttons && pad.buttons[i] && pad.buttons[i].pressed);
   }
 
-  /** True on the step right after pad `i` pressed button `b`. */
-  _padPressedButton(i, b) {
-    return this._padEdge[i].has(b);
+  _padAxis(pad) {
+    if (!pad || !pad.axes) return 0;
+    const v = pad.axes[0] ?? 0;
+    return Math.abs(v) > GAMEPAD_DEADZONE ? v : 0;
   }
 
-  /** -1/0/+1 menu direction from pad `i`'s d-pad, edge-triggered. */
-  padMenuDir(i) {
-    this._pollGamepads();
-    if (this._padPressedButton(i, PAD.dpadLeft)) return -1;
-    if (this._padPressedButton(i, PAD.dpadRight)) return 1;
-    return 0;
+  // Edge of a pad button: true only on the frame it goes down.
+  // readInputs calls this once per step for the fight buttons, and
+  // pollPadMenu once per step for the menu buttons, so no edge is
+  // ever consumed twice in the same frame.
+  _padEdge(idx, i) {
+    const pads = this._pads();
+    const now = this._padButton(pads[idx], i);
+    const was = this.padPrev[idx][i];
+    this.padPrev[idx][i] = now;
+    return now && !was;
   }
 
-  /** Confirm in menus: A (0) or Start (9) on pad `i`, edge-triggered. */
-  padConfirm(i) {
-    this._pollGamepads();
-    return this._padPressedButton(i, PAD.light) || this._padPressedButton(i, PAD.start);
+  // Poll pad edges that the menu consumes (stage cycle / confirm).
+  pollPadMenu() {
+    for (let i = 0; i < 2; i++) {
+      if (this._padEdge(i, PAD.stage)) this.padStageEdge[i] = true;
+      if (this._padEdge(i, PAD.confirm)) this.padConfirmEdge[i] = true;
+    }
   }
 
-  /** Cycle the stage on the select screen: Back / Select (8) on pad `i`,
-   * edge-triggered, so one press changes the stage exactly once. */
-  padStageCycle(i) {
-    this._pollGamepads();
-    return this._padPressedButton(i, PAD.back);
+  padStagePressed(idx) {
+    return this.padStageEdge[idx];
   }
 
-  /** True when pad `i` is connected (seen during the last poll). */
-  padConnected(i) {
-    return this._padSeen[i];
+  padConfirmPressed(idx) {
+    return this.padConfirmEdge[idx];
   }
 
-  /**
-   * Read both players' controls for this step.
-   * `facing1`/`facing2` are +1 (looking right) or -1 (looking left): holding
-   * the key away from the opponent is a block, never a retreat.
-   * Keyboard and gamepad merge: either device can drive a player.
-   */
+  // Per-player fight input, keyboard + pad merged. Attack fields are
+  // edges (one tap = one attempt); movement fields are held states.
+  // `facing` is 1 when the fighter looks right, -1 when left.
   readInputs(facing1, facing2) {
-    this._pollGamepads();
-    const read = (keys, padIndex, facing) => {
-      const back = facing === 1 ? keys.left : keys.right;
-      const fwd = facing === 1 ? keys.right : keys.left;
-      const held = this._padHeld[padIndex];
-      const edge = this._padEdge[padIndex];
-      const axes = this._padAxes[padIndex];
-      const padLeft = held.has(PAD.dpadLeft) || axes[0] < -PAD_AXIS_DEADZONE;
-      const padRight = held.has(PAD.dpadRight) || axes[0] > PAD_AXIS_DEADZONE;
-      const padUp = held.has(PAD.dpadUp) || axes[1] < -PAD_AXIS_VERTICAL;
-      const padDown = held.has(PAD.dpadDown) || axes[1] > PAD_AXIS_VERTICAL;
-      const padBlock = PAD.block.some((b) => held.has(b));
+    const pads = this._pads();
+    const build = (keys, padIdx, facing) => {
+      const pad = pads[padIdx];
+      const axis = this._padAxis(pad);
+      const dpadLeft = this._padButton(pad, 14);
+      const dpadRight = this._padButton(pad, 15);
+      const stickLeft = axis < 0;
+      const stickRight = axis > 0;
+      const left = this.isDown(keys.left) || dpadLeft || stickLeft;
+      const right = this.isDown(keys.right) || dpadRight || stickRight;
+      // Holding away from the foe blocks.
+      const away = facing === 1 ? left : right;
+      const toward = facing === 1 ? right : left;
+      const blockHeld = away || PAD.block.some((b) => this._padButton(pad, b));
       return {
-        left: this.isHeld(keys.left) || padLeft,
-        right: this.isHeld(keys.right) || padRight,
-        up: this.isHeld(keys.up) || padUp,
-        down: this.isHeld(keys.down) || padDown,
-        forward: this.isHeld(fwd) || (facing === 1 ? padRight : padLeft),
-        back: this.isHeld(back) || (facing === 1 ? padLeft : padRight),
-        block: this.isHeld(back) || padBlock,
-        light: this.wasPressed(keys.light) || edge.has(PAD.light),
-        heavy: this.wasPressed(keys.heavy) || edge.has(PAD.heavy),
-        kick: this.wasPressed(keys.kick) || edge.has(PAD.kick),
-        special: this.wasPressed(keys.special) || edge.has(PAD.special),
+        left, right, toward,
+        jump: this.justPressed(keys.up) || this._padEdge(padIdx, 12),
+        crouch: this.isDown(keys.down) || this._padButton(pad, 13),
+        light: this.justPressed(keys.light) || this._padEdge(padIdx, PAD.light),
+        heavy: this.justPressed(keys.heavy) || this._padEdge(padIdx, PAD.heavy),
+        kick: this.justPressed(keys.kick) || this._padEdge(padIdx, PAD.kick),
+        special: this.justPressed(keys.special) || this._padEdge(padIdx, PAD.special),
+        block: blockHeld,
       };
     };
-    return [read(P1_KEYS, 0, facing1), read(P2_KEYS, 1, facing2)];
-  }
-
-  /** Menu keys, shared by every screen. */
-  menuPressed(code) {
-    return this.wasPressed(code);
+    return { p1: build(P1, 0, facing1), p2: build(P2, 1, facing2) };
   }
 }
