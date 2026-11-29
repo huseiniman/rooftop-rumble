@@ -2,92 +2,50 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Rooftop Rumble — a two-player fighting game</title>
 <style>
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: #0b0716;
-    color: #f2eefc;
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  }
-  .wrap { max-width: 1280px; margin: 0 auto; padding: 0; }
-  canvas {
-    display: block;
-    width: 100%;
-    height: auto;
-    background: #1b1040;
-  }
-  .panel { max-width: 1280px; margin: 0 auto; padding: 18px 20px 28px; }
-  h1 { margin: 0 0 4px; font-size: 28px; letter-spacing: 0.04em; }
-  h1 span { color: #ff5da2; }
-  p { margin: 6px 0 14px; color: #b9b2d6; }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 15px;
-  }
-  th, td {
-    text-align: left;
-    padding: 8px 10px;
-    border-bottom: 1px solid #2c2350;
-  }
-  th { color: #ffd166; font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; }
-  td:first-child { white-space: nowrap; font-weight: 700; }
-  kbd {
-    background: #241b3d;
-    border: 1px solid #4a3d7d;
-    border-bottom-width: 2px;
-    border-radius: 5px;
-    padding: 1px 7px;
-    font-family: inherit;
-    font-size: 13px;
-  }
+  body { margin: 0; background: #0b0b14; color: #eee; font-family: sans-serif; }
+  .wrap { width: 1280px; margin: 0 auto; padding: 16px; }
+  canvas { display: block; width: 1280px; height: 720px; background: #000; }
+  h1 { font-size: 28px; margin: 18px 0 6px; }
+  p { line-height: 1.5; color: #ccc; }
+  table { border-collapse: collapse; margin: 12px 0; }
+  th, td { border: 1px solid #444; padding: 6px 12px; text-align: left; }
+  th { background: #1c1c2c; }
+  kbd { background: #222; border: 1px solid #555; border-radius: 4px; padding: 1px 6px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <canvas id="game" width="1280" height="720"></canvas>
-</div>
-<div class="panel">
-  <h1>ROOFTOP <span>RUMBLE</span></h1>
-  <p>Four original fighters settle it on a neon rooftop — at dusk, after
-     dark in Midnight City, or in the rain at dawn. Best of 3 rounds, 60
-     seconds each. Pick the arena on the select screen with <kbd>T</kbd>.
-     Chain light attacks into 3-hit combos, tap back just as a blow lands
-     to parry it, and build meter by landing hits — then spend 50 on a
-     special projectile. Hold back to block. Press <kbd>3</kbd> (or
-     <kbd>H</kbd> while paused) for the in-game move list, or <kbd>4</kbd>
-     for Training mode: practice on a dummy that stands, blocks or jumps
-     while the panel shows your last move's damage and startup frames. A
-     standard gamepad works too: pad 1 drives player 1, pad 2 drives
-     player 2. The CPU watches how you fight and adapts — it answers
-     chronic blockers with sweeps, jumpers with anti-air heavies, and
-     projectile spammers with more guards and clash specials.</p>
+  <h1>Rooftop Rumble</h1>
+  <p>A two-player fighting game on a neon rooftop. Four fighters — Ember,
+  Volt, Nova and Terra — battle across three arenas (Dusk Rooftop, Midnight
+  City and Dawn Rain). Chain light attacks into a 3-hit combo, parry a fresh
+  guard to stagger your rival, spend meter on projectiles, play with a
+  gamepad, or practice against a dummy in Training mode. The VS CPU opponent
+  watches how you play and adapts: it learns whether you block, jump or spam
+  specials, and presses harder when it trails on rounds.</p>
   <table>
-    <tr><th>Player 1</th><th>Player 2</th><th>Gamepad (either player)</th><th>Action</th></tr>
-    <tr><td><kbd>A</kbd> / <kbd>D</kbd></td><td><kbd>←</kbd> / <kbd>→</kbd></td><td>Stick / D-pad</td><td>Move (hold away from your foe to block)</td></tr>
-    <tr><td><kbd>W</kbd></td><td><kbd>↑</kbd></td><td>Stick up / D-pad up</td><td>Jump</td></tr>
-    <tr><td><kbd>S</kbd></td><td><kbd>↓</kbd></td><td>Stick down / D-pad down</td><td>Crouch</td></tr>
-    <tr><td><kbd>F</kbd></td><td><kbd>,</kbd></td><td>X / A button</td><td>Light jab — press again during recovery to chain a 3-hit combo ending in a knockdown finisher</td></tr>
-    <tr><td><kbd>G</kbd></td><td><kbd>.</kbd></td><td>B / Circle button</td><td>Heavy</td></tr>
-    <tr><td><kbd>H</kbd></td><td><kbd>/</kbd></td><td>X / Square button</td><td>Sweep (knockdown)</td></tr>
-    <tr><td><kbd>J</kbd></td><td><kbd>Right Shift</kbd></td><td>Y / Triangle button</td><td>Special projectile — costs 50 meter</td></tr>
-    <tr><td colspan="2">Tap back just before a blow lands</td><td>LB / RB</td><td>Parry — no damage, the attacker staggers, you gain meter</td></tr>
-    <tr><td><kbd>1</kbd></td><td><kbd>2</kbd></td><td>Start on pad 1 / pad 2</td><td>2-player mode / VS CPU (from the title screen)</td></tr>
-    <tr><td><kbd>3</kbd></td><td>—</td><td>—</td><td>Move list (title screen; <kbd>H</kbd> also opens it over a paused fight)</td></tr>
-    <tr><td><kbd>4</kbd></td><td>—</td><td>—</td><td>Training mode (title screen) — practice on a dummy: <kbd>B</kbd> changes the dummy (still / block / jump), <kbd>R</kbd> resets positions</td></tr>
-    <tr><td><kbd>T</kbd></td><td>—</td><td>Back / Select button</td><td>Change stage on the select screen (Dusk Rooftop / Midnight City / Dawn Rain)</td></tr>
-    <tr><td><kbd>P</kbd></td><td><kbd>M</kbd></td><td>—</td><td>Pause / mute</td></tr>
-    <tr><td><kbd>R</kbd></td><td><kbd>Esc</kbd></td><td>—</td><td>Rematch / back to menu</td></tr>
+    <tr><th>Action</th><th>Player 1</th><th>Player 2</th><th>Gamepad</th></tr>
+    <tr><td>Move</td><td><kbd>A</kbd> / <kbd>D</kbd></td><td><kbd>←</kbd> / <kbd>→</kbd></td><td>Stick / D-pad</td></tr>
+    <tr><td>Jump</td><td><kbd>W</kbd></td><td><kbd>↑</kbd></td><td>—</td></tr>
+    <tr><td>Crouch / Block (hold back)</td><td><kbd>S</kbd></td><td><kbd>↓</kbd></td><td>L1 / R1</td></tr>
+    <tr><td>Jab (chains to Cross, Finisher)</td><td><kbd>F</kbd></td><td><kbd>,</kbd></td><td>X</td></tr>
+    <tr><td>Heavy</td><td><kbd>G</kbd></td><td><kbd>.</kbd></td><td>Square</td></tr>
+    <tr><td>Sweep (knockdown)</td><td><kbd>H</kbd></td><td><kbd>/</kbd></td><td>Circle</td></tr>
+    <tr><td>Special (50 meter, projectile)</td><td><kbd>J</kbd></td><td>Right Shift</td><td>Triangle</td></tr>
+    <tr><td>2 Players / VS CPU</td><td><kbd>1</kbd> / <kbd>2</kbd></td><td>—</td><td>Start</td></tr>
+    <tr><td>Move List</td><td><kbd>3</kbd> / <kbd>H</kbd> (paused)</td><td>—</td><td>—</td></tr>
+    <tr><td>Training Mode</td><td><kbd>4</kbd></td><td>—</td><td>—</td></tr>
+    <tr><td>Change stage</td><td><kbd>T</kbd></td><td>—</td><td>Back / Select</td></tr>
+    <tr><td>Pause / Mute / Rematch / Menu</td><td><kbd>P</kbd> / <kbd>M</kbd> / <kbd>R</kbd> / <kbd>Esc</kbd></td><td>—</td><td>—</td></tr>
   </table>
-  <p><strong>The fighters:</strong> Ember (Kira) — fast and fiery, blazing fireball.
-     Volt (Jolt) — slow, heavy, long reach, crushing shockwave.
-     Nova (Mira) — balanced star, swift chains, a fast starburst.
-     Terra (Brutus) — a walking boulder, huge and slow, hits like a landslide.</p>
-  <p>No network requests, no accounts, no downloads — everything runs from
-     the files in <code>game/</code>.</p>
+  <p>Best of 3 rounds, 60 seconds per round. Hold away from your opponent to
+  block; blocking just as a blow lands parries it. Training mode (key
+  <kbd>4</kbd>): the dummy stands still, holds guard, or jumps — press
+  <kbd>B</kbd> to cycle, <kbd>R</kbd> to reset, <kbd>Esc</kbd> to leave.
+  No network, no accounts: the whole game is static files.</p>
 </div>
 <script type="module" src="./src/main.js"></script>
 </body>
